@@ -70,7 +70,11 @@ jobs:
         run: |
           chmod +x gradlew
           ./gradlew --no-daemon assembleRelease
-          cp app/build/outputs/apk/release/app-release.apk "../release/kash-moni-vault-${GITHUB_RUN_NUMBER}.apk"
+          APK=app/build/outputs/apk/release/app-release.apk
+          test -f "$APK" || { echo "Release APK missing (is it unsigned? check the 4 secrets)"; exit 1; }
+          APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          "$APKSIGNER" verify --print-certs "$APK" | tee ../release/SIGNING-CERT.txt
+          cp "$APK" "../release/kash-moni-vault-${GITHUB_RUN_NUMBER}.apk"
 
       - name: Build debug APK (no release keystore configured yet)
         if: env.HAS_KEYSTORE != 'true'
