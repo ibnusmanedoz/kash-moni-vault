@@ -16,9 +16,9 @@ jobs:
     env:
       HAS_KEYSTORE: ${{ secrets.KMV_KEYSTORE_BASE64 != '' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: 24
           cache: npm
@@ -41,12 +41,18 @@ jobs:
       - name: Build web assets for Android and sync Capacitor
         run: npm run build:android
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 21
 
-      - uses: android-actions/setup-android@v3
+      - name: Use the Android SDK preinstalled on the runner
+        run: |
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          test -d "$ANDROID_HOME" || { echo "Android SDK not found on runner"; exit 1; }
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ -x "$SDKM" ]; then yes | "$SDKM" --licenses > /dev/null || true; fi
+          echo "sdk.dir=$ANDROID_HOME" > android/local.properties
 
       - name: Decode release keystore
         if: env.HAS_KEYSTORE == 'true'
