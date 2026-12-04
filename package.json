@@ -1,0 +1,49 @@
+{
+  "name": "kash-moni-vault",
+  "version": "0.2.0",
+  "description": "KASH MONI VAULT: personal non-custodial multi-chain wallet (Android + Chrome extension)",
+  "scripts": {
+    "dev": "vite",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "lint:security": "node scripts/security-check.mjs",
+    "build:extension": "vite build --mode extension && node scripts/zip-extension.mjs",
+    "build:android": "vite build --mode android && npx cap sync android && node -e \"require('fs').mkdirSync('release',{recursive:true})\""
+  },
+  "license": "UNLICENSED",
+  "dependencies": {
+    "@capacitor/android": "9.0.0",
+    "@capacitor/app": "9.0.2",
+    "@capacitor/core": "9.0.0",
+    "@noble/curves": "2.4.0",
+    "@noble/hashes": "2.4.0",
+    "@scure/base": "2.4.0",
+    "@scure/bip32": "2.4.0",
+    "@scure/bip39": "2.4.0",
+    "@scure/btc-signer": "2.4.1",
+    "@ton/core": "0.63.1",
+    "@ton/crypto": "3.3.0",
+    "@ton/ton": "16.3.0",
+    "buffer": "6.0.3",
+    "qrcode": "1.5.4",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "viem": "2.58.8"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "9.0.0",
+    "@types/chrome": "0.3.9",
+    "@types/qrcode": "1.5.6",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.1",
+    "typescript": "7.0.2",
+    "vite": "8.4.1",
+    "vitest": "5.1.2"
+  },
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  }
+}

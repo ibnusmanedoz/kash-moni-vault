@@ -1,0 +1,14 @@
+{
+  "appId": "com.kashmoni.vault",
+  "appName": "KASH MONI VAULT",
+  "webDir": "dist",
+  "android": {
+    "allowMixedContent": false,
+    "captureInput": true,
+    "webContentsDebuggingEnabled": false
+  },
+  "server": {
+    "androidScheme": "https",
+    "cleartext": false
+  }
+}

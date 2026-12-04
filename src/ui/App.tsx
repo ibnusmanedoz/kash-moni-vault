@@ -1,0 +1,258 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { coinsFor } from '../core/networks';
+import { clearPrefs, loadPrefs, savePrefs, type Prefs } from '../core/prefs';
+import { extendSession, lock as lockWallet, unlock } from '../core/wallet';
+import { platform, SESSION_MINUTES, type AddressBook } from '../platform';
+import { ErrorBox, Logo, PasswordField, Screen } from './components';
+import { Onboarding } from './Onboarding';
+import { Send } from './Send';
+import { Settings } from './Settings';
+import { CoinView, Home, addressFor, sourcesFor, useBalances } from './Wallet';
+
+type Phase = 'loading' | 'onboarding' | 'locked' | 'unlocked';
+type Route = { name: 'home' } | { name: 'coin'; id: string } | { name: 'send'; id: string } | { name: 'settings' };
+
+export function App() {
+  const [phase, setPhase] = useState<Phase>('loading');
+  const [addresses, setAddresses] = useState<AddressBook>({});
+  const [prefs, setPrefsState] = useState<Prefs>(loadPrefs);
+  const [route, setRoute] = useState<Route>({ name: 'home' });
+  const [fatal, setFatal] = useState<string | null>(null);
+  const lastActive = useRef(Date.now());
+
+  const setPrefs = useCallback((p: Prefs) => {
+    savePrefs(p);
+    setPrefsState(p);
+  }, []);
+
+  const doLock = useCallback(async () => {
+    await lockWallet();
+    setAddresses({});
+    setRoute({ name: 'home' });
+    setPhase((p) => (p === 'unlocked' ? 'locked' : p));
+  }, []);
+
+  useEffect(() => {
+    (async () => {
+      const vault = await platform.loadVault();
+      if (!vault) return setPhase('onboarding');
+      const s = await platform.loadSession();
+      if (s) {
+        setAddresses(s.addresses);
+        setPhase('unlocked');
+      } else setPhase('locked');
+    })().catch((e) => setFatal(String(e?.message ?? e)));
+    platform.onShouldLock(() => void doLock());
+    platform.onBack(() => setRoute((r) => (r.name === 'home' ? r : { name: 'home' })));
+  }, [doLock]);
+
+  // Idle auto-lock and session extension on activity.
+  useEffect(() => {
+    if (phase !== 'unlocked') return;
+    let lastExtend = Date.now();
+    const onActivity = () => {
+      lastActive.current = Date.now();
+      if (Date.now() - lastExtend > 30_000) {
+        lastExtend = Date.now();
+        void extendSession(addresses);
+      }
+    };
+    const timer = setInterval(() => {
+      if (Date.now() - lastActive.current > SESSION_MINUTES * 60_000) void doLock();
+    }, 10_000);
+    window.addEventListener('pointerdown', onActivity);
+    window.addEventListener('keydown', onActivity);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('pointerdown', onActivity);
+      window.removeEventListener('keydown', onActivity);
+    };
+  }, [phase, addresses, doLock]);
+
+  if (fatal)
+    return (
+      <Screen>
+        <div className="hero">
+          <Logo size={72} />
+          <h1 className="brand">KASH MONI VAULT</h1>
+        </div>
+        <ErrorBox error={`Could not open the vault storage: ${fatal}`} />
+      </Screen>
+    );
+
+  if (phase === 'loading') return <div className="screen center-all"><Logo /></div>;
+
+  if (phase === 'onboarding')
+    return (
+      <Onboarding
+        onDone={(a, backedUp) => {
+          setAddresses(a);
+          setPrefs({ ...prefs, backedUp });
+          lastActive.current = Date.now();
+          setPhase('unlocked');
+        }}
+      />
+    );
+
+  if (phase === 'locked')
+    return (
+      <Unlock
+        receiveIndex={prefs.receiveIndex}
+        onUnlocked={(a) => {
+          setAddresses(a);
+          lastActive.current = Date.now();
+          setPhase('unlocked');
+        }}
+        onReset={() => {
+          clearPrefs();
+          setPrefsState(loadPrefs());
+          setPhase('onboarding');
+        }}
+      />
+    );
+
+  return (
+    <Unlocked
+      prefs={prefs}
+      setPrefs={setPrefs}
+      addresses={addresses}
+      route={route}
+      setRoute={setRoute}
+      onLock={doLock}
+      onReset={() => {
+        clearPrefs();
+        setPrefsState(loadPrefs());
+        setAddresses({});
+        setPhase('onboarding');
+      }}
+    />
+  );
+}
+
+function Unlocked(props: {
+  prefs: Prefs;
+  setPrefs: (p: Prefs) => void;
+  addresses: AddressBook;
+  route: Route;
+  setRoute: (r: Route) => void;
+  onLock: () => void;
+  onReset: () => void;
+}) {
+  const { prefs, addresses, route, setRoute } = props;
+  const prefsRef = useRef(prefs);
+  prefsRef.current = prefs;
+  const onDiscovered = useCallback(
+    (key: string, index: number) => {
+      const p = prefsRef.current;
+      if ((p.receiveIndex[key] ?? 0) < index) props.setPrefs({ ...p, receiveIndex: { ...p.receiveIndex, [key]: index } });
+    },
+    [props.setPrefs],
+  );
+  const { balances, refresh } = useBalances(prefs, addresses, onDiscovered);
+  const coin = route.name === 'coin' || route.name === 'send' ? coinsFor(prefs.mode).find((c) => c.id === route.id) : undefined;
+
+  if (route.name === 'settings')
+    return <Settings prefs={prefs} onChange={props.setPrefs} onBack={() => setRoute({ name: 'home' })} onReset={props.onReset} />;
+
+  if (route.name === 'coin' && coin)
+    return (
+      <CoinView
+        coin={coin}
+        prefs={prefs}
+        addresses={addresses}
+        balance={balances[coin.id]}
+        onBack={() => setRoute({ name: 'home' })}
+        onSend={() => setRoute({ name: 'send', id: coin.id })}
+        onNewAddress={() => {
+          const key = `${prefs.mode}:${coin.chain}`;
+          props.setPrefs({ ...prefs, receiveIndex: { ...prefs.receiveIndex, [key]: (prefs.receiveIndex[key] ?? 0) + 1 } });
+        }}
+      />
+    );
+
+  if (route.name === 'send' && coin)
+    return (
+      <Send
+        coin={coin}
+        prefs={prefs}
+        from={addressFor(coin, prefs, addresses)}
+        sources={sourcesFor(coin, prefs, addresses)}
+        balance={balances[coin.id]?.value ?? null}
+        onBack={() => {
+          refresh();
+          setRoute({ name: 'coin', id: coin.id });
+        }}
+        onSent={(chain, to) => {
+          const list = prefs.known[chain] ?? [];
+          if (!list.includes(to)) props.setPrefs({ ...prefs, known: { ...prefs.known, [chain]: [...list, to].slice(-200) } });
+        }}
+      />
+    );
+
+  return (
+    <Home
+      prefs={prefs}
+      addresses={addresses}
+      balances={balances}
+      onRefresh={refresh}
+      onOpen={(id) => setRoute({ name: 'coin', id })}
+      onSettings={() => setRoute({ name: 'settings' })}
+      onLock={props.onLock}
+    />
+  );
+}
+
+function Unlock(props: { receiveIndex: Record<string, number>; onUnlocked: (a: AddressBook) => void; onReset: () => void }) {
+  const [pw, setPw] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [confirmReset, setConfirmReset] = useState(false);
+  const submit = async () => {
+    if (!pw || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const a = await unlock(pw, props.receiveIndex);
+      setPw('');
+      props.onUnlocked(a);
+    } catch (e: any) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Screen>
+      <div className="hero">
+        <Logo size={72} />
+        <h1 className="brand">KASH MONI VAULT</h1>
+      </div>
+      <PasswordField label="Password" value={pw} onChange={setPw} autoFocus onEnter={submit} />
+      <ErrorBox error={error} />
+      <button className="primary" disabled={busy || !pw} onClick={submit}>
+        {busy ? 'Unlocking...' : 'Unlock'}
+      </button>
+      {!confirmReset ? (
+        <button className="link center" onClick={() => setConfirmReset(true)}>
+          Forgot password?
+        </button>
+      ) : (
+        <div className="warn">
+          The password cannot be recovered. You can remove this wallet and restore it with your recovery phrase.
+          <button
+            className="secondary danger-text"
+            onClick={async () => {
+              if (confirm('Remove the wallet from this device? You will need your recovery phrase to restore it.')) {
+                await platform.clearSession();
+                await platform.clearVault();
+                props.onReset();
+              }
+            }}
+          >
+            Remove and restore from phrase
+          </button>
+        </div>
+      )}
+    </Screen>
+  );
+}

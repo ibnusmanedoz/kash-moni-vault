@@ -1,0 +1,94 @@
+name: Build KASH MONI VAULT
+
+on:
+  push:
+    branches: [main, master]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write # only used to attach files to a GitHub Release when you push a v* tag
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      HAS_KEYSTORE: ${{ secrets.KMV_KEYSTORE_BASE64 != '' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies (exact versions from package-lock.json)
+        run: npm ci
+
+      - name: Security lint
+        run: npm run lint:security
+
+      - name: Type check
+        run: npm run typecheck
+
+      - name: Unit tests (test vectors, signing, vault)
+        run: npm test
+
+      - name: Build Chrome extension
+        run: npm run build:extension
+
+      - name: Build web assets for Android and sync Capacitor
+        run: npm run build:android
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Decode release keystore
+        if: env.HAS_KEYSTORE == 'true'
+        run: |
+          echo "${{ secrets.KMV_KEYSTORE_BASE64 }}" | base64 -d > "$RUNNER_TEMP/kmv-release.jks"
+          echo "KMV_KEYSTORE_PATH=$RUNNER_TEMP/kmv-release.jks" >> "$GITHUB_ENV"
+
+      - name: Build signed release APK
+        if: env.HAS_KEYSTORE == 'true'
+        working-directory: android
+        env:
+          KMV_KEYSTORE_PASSWORD: ${{ secrets.KMV_KEYSTORE_PASSWORD }}
+          KMV_KEY_ALIAS: ${{ secrets.KMV_KEY_ALIAS }}
+          KMV_KEY_PASSWORD: ${{ secrets.KMV_KEY_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon assembleRelease
+          cp app/build/outputs/apk/release/app-release.apk "../release/kash-moni-vault-${GITHUB_RUN_NUMBER}.apk"
+
+      - name: Build debug APK (no release keystore configured yet)
+        if: env.HAS_KEYSTORE != 'true'
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk "../release/kash-moni-vault-${GITHUB_RUN_NUMBER}-debug.apk"
+
+      - name: Remove keystore from runner
+        if: always()
+        run: rm -f "$RUNNER_TEMP/kmv-release.jks"
+
+      - name: SHA-256 checksums
+        run: cd release && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kash-moni-vault-build-${{ github.run_number }}
+          path: release/
+          retention-days: 30
+
+      - name: Attach to GitHub Release (only for v* tags)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release/*

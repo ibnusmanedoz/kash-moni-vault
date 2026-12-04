@@ -1,0 +1,14 @@
+node_modules/
+dist/
+dist-extension/
+release/
+coverage/
+*.log
+.DS_Store
+
+# Signing keys and secrets: never commit
+*.jks
+*.keystore
+*.base64.txt
+.env
+.env.*

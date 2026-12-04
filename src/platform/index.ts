@@ -1,0 +1,144 @@
+// SECURITY-REVIEW: where the encrypted vault and the unlocked-session data live on each platform.
+import { Capacitor, registerPlugin } from '@capacitor/core';
+import { App } from '@capacitor/app';
+
+
+/** Public addresses derived at unlock. Kept only in memory-backed session storage, never localStorage. */
+export type AddressBook = Record<string, string>;
+
+export interface SessionData {
+  until: number; // epoch ms
+  addresses: AddressBook;
+}
+
+export interface Platform {
+  name: 'extension' | 'android' | 'web-dev';
+  loadVault(): Promise<string | null>;
+  saveVault(json: string): Promise<void>;
+  clearVault(): Promise<void>;
+  loadSession(): Promise<SessionData | null>;
+  saveSession(s: SessionData): Promise<void>;
+  clearSession(): Promise<void>;
+  /** Called when the app goes to background for long enough that it should lock. */
+  onShouldLock(cb: () => void): void;
+  onBack(cb: () => void): void;
+}
+
+// ---------- Chrome extension ----------
+const extension: Platform = {
+  name: 'extension',
+  async loadVault() {
+    const r = await chrome.storage.local.get('vault');
+    return (r.vault as string) ?? null;
+  },
+  async saveVault(json) {
+    await chrome.storage.local.set({ vault: json });
+  },
+  async clearVault() {
+    await chrome.storage.local.remove('vault');
+  },
+  async loadSession() {
+    // storage.session is memory-only and cleared when the browser closes.
+    const r = await chrome.storage.session.get('session');
+    const s = r.session as SessionData | undefined;
+    if (!s || s.until < Date.now()) {
+      await chrome.storage.session.remove('session');
+      return null;
+    }
+    return s;
+  },
+  async saveSession(s) {
+    await chrome.storage.session.set({ session: s });
+  },
+  async clearSession() {
+    await chrome.storage.session.remove('session');
+  },
+  onShouldLock() {
+    /* popup closes on blur; session expiry handles locking */
+  },
+  onBack() {},
+};
+
+// ---------- Android (Capacitor) ----------
+interface KeystoreVaultPlugin {
+  save(o: { data: string }): Promise<void>;
+  load(): Promise<{ exists: boolean; data?: string }>;
+  clear(): Promise<void>;
+}
+const KeystoreVault = registerPlugin<KeystoreVaultPlugin>('KeystoreVault');
+let memSession: SessionData | null = null;
+
+function requireNative() {
+  if (!Capacitor.isNativePlatform()) {
+    throw new Error('Android bridge unavailable. Update "Android System WebView" and "Chrome" from the Play Store, then reopen the app.');
+  }
+}
+
+const android: Platform = {
+  name: 'android',
+  async loadVault() {
+    requireNative();
+    const r = await KeystoreVault.load();
+    return r.exists ? (r.data ?? null) : null;
+  },
+  async saveVault(json) {
+    await KeystoreVault.save({ data: json });
+  },
+  async clearVault() {
+    await KeystoreVault.clear();
+  },
+  async loadSession() {
+    if (memSession && memSession.until < Date.now()) memSession = null;
+    return memSession;
+  },
+  async saveSession(s) {
+    memSession = s;
+  },
+  async clearSession() {
+    memSession = null;
+  },
+  onShouldLock(cb) {
+    let pausedAt = 0;
+    App.addListener('pause', () => {
+      pausedAt = Date.now();
+    });
+    App.addListener('resume', () => {
+      if (pausedAt && Date.now() - pausedAt > 2 * 60 * 1000) cb();
+    });
+  },
+  onBack(cb) {
+    App.addListener('backButton', () => cb());
+  },
+};
+
+// ---------- Browser dev server only (npm run dev). Not shipped in builds. ----------
+let devSession: SessionData | null = null;
+const webDev: Platform = {
+  name: 'web-dev',
+  async loadVault() {
+    return localStorage.getItem('kmv.dev.vault');
+  },
+  async saveVault(json) {
+    localStorage.setItem('kmv.dev.vault', json);
+  },
+  async clearVault() {
+    localStorage.removeItem('kmv.dev.vault');
+  },
+  async loadSession() {
+    if (devSession && devSession.until < Date.now()) devSession = null;
+    return devSession;
+  },
+  async saveSession(s) {
+    devSession = s;
+  },
+  async clearSession() {
+    devSession = null;
+  },
+  onShouldLock() {},
+  onBack() {},
+};
+
+export const platform: Platform =
+  __PLATFORM__ === 'extension' ? extension : __PLATFORM__ === 'android' ? android : webDev;
+
+export const SESSION_MINUTES = 5;

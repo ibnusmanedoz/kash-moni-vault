@@ -1,0 +1,220 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { coinsFor, nativeSymbol, net } from '../core/networks';
+import type { Prefs } from '../core/prefs';
+import type { Coin, SourceAddress } from '../core/types';
+import { addressKey } from '../core/wallet';
+import { getAdapter } from '../chains';
+import type { AddressBook } from '../platform';
+import { AddressText, ExternalLink, Qr, Screen, copyWithAutoClear } from './components';
+import { fmt } from './format';
+
+export type BalanceState = Record<string, { value?: bigint; error?: string; loading?: boolean }>;
+
+export function visibleCoins(prefs: Prefs): Coin[] {
+  return coinsFor(prefs.mode).filter((c) =>
+    prefs.hidden.includes(c.id) ? false : c.visibleByDefault || prefs.shown.includes(c.id),
+  );
+}
+
+function isMulti(coin: Coin) {
+  return coin.chain === 'btc' || coin.chain === 'dash' || coin.chain === 'kaspa';
+}
+
+export function receiveIndexOf(coin: Coin, prefs: Prefs): number {
+  return isMulti(coin) ? (prefs.receiveIndex[`${prefs.mode}:${coin.chain}`] ?? 0) : 0;
+}
+
+/** Index 0 address (sends from here, receives change). */
+export function addressFor(coin: Coin, prefs: Prefs, addresses: AddressBook): string {
+  return addresses[addressKey(prefs.mode, coin.chain, prefs.tonVersion, 0)];
+}
+
+/** Address currently shown for receiving. */
+export function receiveAddressFor(coin: Coin, prefs: Prefs, addresses: AddressBook): string {
+  return addresses[addressKey(prefs.mode, coin.chain, prefs.tonVersion, receiveIndexOf(coin, prefs))];
+}
+
+/** Every address of ours that may hold this coin (0..current receive index). */
+export function sourcesFor(coin: Coin, prefs: Prefs, addresses: AddressBook): SourceAddress[] {
+  const top = receiveIndexOf(coin, prefs);
+  const out: SourceAddress[] = [];
+  for (let i = 0; i <= top; i++) {
+    const a = addresses[addressKey(prefs.mode, coin.chain, prefs.tonVersion, i)];
+    if (a) out.push({ index: i, address: a });
+  }
+  return out;
+}
+
+export function useBalances(prefs: Prefs, addresses: AddressBook, onDiscovered: (key: string, index: number) => void) {
+  const [balances, setBalances] = useState<BalanceState>({});
+  const discovering = useRef(false);
+
+  const refresh = useCallback(() => {
+    const coins = visibleCoins(prefs);
+    setBalances((b) => Object.fromEntries(coins.map((c) => [c.id, { ...b[c.id], loading: true }])));
+    for (const c of coins) {
+      const adapter = getAdapter(c.chain, prefs.mode, prefs.tonVersion);
+      Promise.all(sourcesFor(c, prefs, addresses).map((s) => adapter.getBalance(c, s.address)))
+        .then((vals) => setBalances((b) => ({ ...b, [c.id]: { value: vals.reduce((x, y) => x + y, 0n) } })))
+        .catch((e) => setBalances((b) => ({ ...b, [c.id]: { value: b[c.id]?.value, error: shortError(e) } })));
+    }
+    // After a restore, funds may sit on later receive addresses. Look a few ahead and move up if used.
+    if (!discovering.current) {
+      discovering.current = true;
+      const multi = coins.filter(isMulti);
+      Promise.all(
+        multi.map(async (c) => {
+          const adapter = getAdapter(c.chain, prefs.mode, prefs.tonVersion);
+          const cur = receiveIndexOf(c, prefs);
+          let found = -1;
+          for (let i = cur + 1; i <= cur + 3; i++) {
+            const a = addresses[addressKey(prefs.mode, c.chain, prefs.tonVersion, i)];
+            if (a && (await adapter.hasHistory?.(a).catch(() => false))) found = i;
+          }
+          if (found > cur) onDiscovered(`${prefs.mode}:${c.chain}`, found);
+        }),
+      ).finally(() => (discovering.current = false));
+    }
+  }, [prefs, addresses, onDiscovered]);
+
+  useEffect(() => {
+    refresh();
+  }, [refresh]);
+  return { balances, refresh };
+}
+
+function shortError(e: any): string {
+  const m = String(e?.shortMessage ?? e?.message ?? e);
+  return m.length > 80 ? m.slice(0, 80) + '...' : m;
+}
+
+function badgeText(c: Coin): string {
+  return c.symbol.replace(/^t/, '').slice(0, 4);
+}
+
+export function Home(props: {
+  prefs: Prefs;
+  addresses: AddressBook;
+  balances: BalanceState;
+  onRefresh: () => void;
+  onOpen: (coinId: string) => void;
+  onSettings: () => void;
+  onLock: () => void;
+}) {
+  const coins = visibleCoins(props.prefs);
+  return (
+    <Screen
+      title="KASH MONI VAULT"
+      right={
+        <>
+          <button className="icon" onClick={props.onRefresh} aria-label="Refresh">
+            ↻
+          </button>
+          <button className="icon" onClick={props.onSettings} aria-label="Settings">
+            ⚙
+          </button>
+          <button className="icon" onClick={props.onLock} aria-label="Lock">
+            🔒
+          </button>
+        </>
+      }
+    >
+      {props.prefs.mode === 'testnet' && <div className="testnet">TESTNET MODE: coins here have no value</div>}
+      <ul className="coins">
+        {coins.map((c) => {
+          const b = props.balances[c.id];
+          return (
+            <li key={c.id}>
+              <button className="coin" onClick={() => props.onOpen(c.id)}>
+                <span className={`badge ${c.contract ? 'token' : ''} chain-${c.chain}`}>
+                  {badgeText(c)}
+                  {c.contract && <i className={`chain-dot chain-${c.chain}`} />}
+                </span>
+                <span className="coin-name">
+                  {c.contract ? 'Tether USD' : c.name}
+                  <small>{net(props.prefs.mode, c.chain).label}</small>
+                </span>
+                <span className="coin-bal">
+                  {b?.value !== undefined ? fmt(b.value, c.decimals) : b?.loading ? '...' : '-'}
+                  <small>{b?.error ? 'error' : c.symbol}</small>
+                </span>
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+      <p className="small muted center">Hide or show coins in Settings.</p>
+    </Screen>
+  );
+}
+
+export function CoinView(props: {
+  coin: Coin;
+  prefs: Prefs;
+  addresses: AddressBook;
+  balance?: { value?: bigint; error?: string };
+  onBack: () => void;
+  onSend: () => void;
+  onNewAddress: () => void;
+}) {
+  const { coin, prefs } = props;
+  const adapter = getAdapter(coin.chain, prefs.mode, prefs.tonVersion);
+  const index = receiveIndexOf(coin, prefs);
+  const address = receiveAddressFor(coin, prefs, props.addresses);
+  const canNew = adapter.multiAddress && !!props.addresses[addressKey(prefs.mode, coin.chain, prefs.tonVersion, index + 1)];
+  const [copied, setCopied] = useState(false);
+  const network = net(prefs.mode, coin.chain).label;
+  return (
+    <Screen title={coin.contract ? `USDT · ${network}` : coin.name} onBack={props.onBack}>
+      <div className="balance-big">
+        {props.balance?.value !== undefined ? fmt(props.balance.value, coin.decimals) : '-'} <span>{coin.symbol}</span>
+      </div>
+      {props.balance?.error && <div className="error small">Balance unavailable: {props.balance.error}</div>}
+      <div className="network-banner center">
+        Receive {coin.symbol} on <b>{network}</b> only
+      </div>
+      {coin.contract && (
+        <p className="small muted center">
+          Token address on {network}. Network fees are paid in {nativeSymbol(coin.chain)}, so keep a little {nativeSymbol(coin.chain)} here too.
+        </p>
+      )}
+      {coin.chain === 'ton' && <p className="small muted center">Wallet version: {prefs.tonVersion === 'w5' ? 'W5' : 'v4R2'}.</p>}
+      <div className="center">
+        <Qr value={address} />
+      </div>
+      {adapter.multiAddress && (
+        <p className="small muted center">
+          Address #{index}
+          {index > 0 && ' · your earlier addresses still work'}
+        </p>
+      )}
+      <div className="addr-box">
+        <AddressText address={address} />
+      </div>
+      <div className="row">
+        <button
+          className="secondary"
+          onClick={async () => {
+            await copyWithAutoClear(address);
+            setCopied(true);
+            setTimeout(() => setCopied(false), 2000);
+          }}
+        >
+          {copied ? 'Copied (clears in 60s)' : 'Copy address'}
+        </button>
+        <ExternalLink href={adapter.explorerAddress(address)}>Explorer</ExternalLink>
+      </div>
+      {adapter.multiAddress && (
+        <button className="secondary" disabled={!canNew} onClick={props.onNewAddress}>
+          {canNew ? 'New receive address' : 'Lock and unlock to make more addresses'}
+        </button>
+      )}
+      {!adapter.multiAddress && !coin.contract && (
+        <p className="small muted center">{network} uses one permanent address per wallet.</p>
+      )}
+      <button className="primary" onClick={props.onSend}>
+        Send {coin.symbol}
+      </button>
+    </Screen>
+  );
+}

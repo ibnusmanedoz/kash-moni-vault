@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">KASH MONI VAULT</string>
+    <string name="title_activity_main">KASH MONI VAULT</string>
+    <string name="package_name">com.kashmoni.vault</string>
+    <string name="custom_url_scheme">com.kashmoni.vault</string>
+</resources>

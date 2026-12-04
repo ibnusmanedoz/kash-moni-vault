@@ -1,0 +1,543 @@
+:root {
+  --bg: #0c1411;
+  --panel: #142019;
+  --panel-2: #1b2a22;
+  --line: #2a3b31;
+  --text: #eef3ef;
+  --muted: #9bb0a3;
+  --gold: #f2b632;
+  --gold-ink: #1a1405;
+  --green: #2fbf71;
+  --red: #ff5d5d;
+  --orange: #ff9f1c;
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  min-height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  font-size: 15px;
+}
+
+/* Chrome extension popup size */
+body {
+  min-width: 360px;
+}
+
+.screen {
+  max-width: 520px;
+  margin: 0 auto;
+  min-height: 100vh;
+  padding-top: env(safe-area-inset-top);
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+.center-all {
+  display: grid;
+  place-items: center;
+}
+
+.bar {
+  position: sticky;
+  top: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--line);
+  z-index: 2;
+}
+
+.bar h1 {
+  flex: 1;
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.bar-right {
+  display: flex;
+  gap: 4px;
+}
+
+.icon,
+.icon-space {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--text);
+  font-size: 17px;
+  cursor: pointer;
+}
+
+.icon-space {
+  visibility: hidden;
+}
+
+.content {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+}
+
+.hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  padding: 24px 0 8px;
+}
+
+.brand {
+  margin: 14px 0 4px;
+  color: var(--gold);
+  font-size: 22px;
+  letter-spacing: 0.08em;
+}
+
+h2 {
+  margin: 12px 0 0;
+  font-size: 13px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+}
+
+p {
+  margin: 0;
+  line-height: 1.45;
+}
+
+.muted {
+  color: var(--muted);
+}
+
+.small {
+  font-size: 12.5px;
+}
+
+.center {
+  text-align: center;
+  align-self: center;
+}
+
+button,
+.button {
+  font: inherit;
+  cursor: pointer;
+  text-decoration: none;
+  text-align: center;
+}
+
+.primary,
+.secondary {
+  display: block;
+  width: 100%;
+  padding: 13px 16px;
+  border-radius: 12px;
+  font-weight: 650;
+}
+
+.primary {
+  background: var(--gold);
+  color: var(--gold-ink);
+  border: none;
+}
+
+.primary:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.secondary {
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--line);
+}
+
+.danger-btn {
+  background: var(--red);
+  color: #fff;
+}
+
+.danger-text {
+  color: var(--red);
+}
+
+.link {
+  background: none;
+  border: none;
+  color: var(--gold);
+  padding: 6px;
+}
+
+.row {
+  display: flex;
+  gap: 10px;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.field > span {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.field em {
+  float: right;
+  font-style: normal;
+}
+
+input,
+textarea,
+select {
+  width: 100%;
+  font: inherit;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 11px 12px;
+}
+
+textarea {
+  resize: vertical;
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  font-size: 13.5px;
+}
+
+input:focus,
+textarea:focus,
+select:focus {
+  outline: 2px solid var(--gold);
+  outline-offset: -1px;
+}
+
+.pw {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.check {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  line-height: 1.4;
+}
+
+.check input {
+  width: 18px;
+  height: 18px;
+  margin-top: 1px;
+  flex: none;
+  accent-color: var(--gold);
+}
+
+.warn,
+.error,
+.ok,
+.testnet,
+.network-banner,
+.warnbox {
+  border-radius: 10px;
+  padding: 10px 12px;
+  line-height: 1.45;
+}
+
+.warn,
+.warnbox {
+  background: #2b230e;
+  border: 1px solid #5c4a14;
+}
+
+.warn.danger,
+.warnbox.danger {
+  background: #3a1414;
+  border-color: var(--red);
+}
+
+.error {
+  background: #3a1414;
+  border: 1px solid #7a2a2a;
+  color: #ffd2d2;
+}
+
+.ok {
+  background: #12301f;
+  border: 1px solid var(--green);
+}
+
+.testnet {
+  background: #3a2a0c;
+  border: 1px solid var(--orange);
+  color: var(--orange);
+  font-weight: 700;
+  text-align: center;
+}
+
+.network-banner {
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+}
+
+.words {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+
+.words li {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 7px 8px;
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  font-size: 13px;
+}
+
+.words li span {
+  color: var(--muted);
+  margin-right: 6px;
+  font-size: 11px;
+}
+
+.phrase-input {
+  min-height: 110px;
+}
+
+.coins {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.coin {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  color: var(--text);
+  text-align: left;
+}
+
+.badge {
+  flex: none;
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 11px;
+  font-weight: 800;
+  background: #24352c;
+  color: var(--text);
+}
+
+.chain-btc {
+  background: #f7931a;
+  color: #1c1205;
+}
+.chain-eth {
+  background: #627eea;
+}
+.chain-bsc {
+  background: #f0b90b;
+  color: #1c1505;
+}
+.chain-ton {
+  background: #0098ea;
+}
+.chain-kaspa {
+  background: #49eacb;
+  color: #062a22;
+}
+.chain-polygon {
+  background: #8247e5;
+}
+.chain-arbitrum {
+  background: #28a0f0;
+}
+.chain-tron {
+  background: #eb0029;
+}
+.chain-dash {
+  background: #008ce7;
+}
+
+/* USDT rows: green Tether badge with a dot showing the network */
+.badge.token {
+  position: relative;
+  background: #26a17b;
+  color: #fff;
+}
+.chain-dot {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 2px solid var(--panel);
+}
+
+.secondary:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.coin-name {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  font-weight: 600;
+}
+
+.coin-name small,
+.coin-bal small {
+  font-weight: 400;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.coin-bal {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
+.balance-big {
+  text-align: center;
+  font-size: 30px;
+  font-weight: 750;
+  font-variant-numeric: tabular-nums;
+  margin-top: 8px;
+}
+
+.balance-big span {
+  font-size: 16px;
+  color: var(--muted);
+}
+
+.qr {
+  width: 220px;
+  height: 220px;
+  border-radius: 12px;
+  background: #fff;
+  padding: 6px;
+}
+
+.addr-box {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px;
+}
+
+.addr {
+  display: block;
+  word-break: break-all;
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.addr b {
+  color: var(--gold);
+  font-weight: 800;
+}
+
+.confirm {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 8px 12px;
+  margin: 0;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 12px;
+}
+
+.confirm dt {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.confirm dd {
+  margin: 0;
+  font-weight: 600;
+  word-break: break-all;
+}
+
+.confirm .big {
+  font-size: 18px;
+  color: var(--gold);
+}
+
+.confirm .network {
+  font-size: 16px;
+  color: var(--orange);
+}
+
+.toggles {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.seg {
+  display: flex;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 3px;
+}
+
+.seg button {
+  flex: 1;
+  padding: 9px;
+  border-radius: 9px;
+  border: none;
+  background: none;
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.seg button.on {
+  background: var(--gold);
+  color: var(--gold-ink);
+}
