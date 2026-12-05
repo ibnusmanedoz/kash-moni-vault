@@ -1,5 +1,5 @@
 // SECURITY-REVIEW: TON (Gram) adapter. SLIP-10 ed25519 key at m/44'/607'/0' (Trust Wallet layout).
-import { Address, Cell, SendMode, TonClient, WalletContractV4, WalletContractV5R1, beginCell, internal } from '@ton/ton';
+import { Address, Cell, SendMode, TonClient, WalletContractV4, WalletContractV5R1, beginCell, external, internal, storeMessage, type MessageRelaxed } from '@ton/ton';
 import { keyPairFromSeed } from '@ton/crypto';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { deriveEd25519 } from '../core/keys';
@@ -12,6 +12,55 @@ export const TON_FEE_RESERVE = 15_000_000n; // 0.015 GRAM
 /** GRAM attached to a jetton (USDT) transfer to pay its gas. Unused part is refunded. */
 export const JETTON_GAS = 50_000_000n; // 0.05 GRAM
 const JETTON_TRANSFER_OP = 0x0f8a7ea5;
+
+/**
+ * toncenter allows about 1 request per second without an API key and answers 429 beyond that.
+ * Every TON request goes through this queue: one at a time, spaced out, retried on 429 only.
+ */
+export function createTonQueue(spacingMs = 1100, retries = 4, sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))) {
+  let tail: Promise<unknown> = Promise.resolve();
+  let last = 0;
+  const is429 = (e: any) => e?.response?.status === 429 || e?.status === 429 || /\b429\b/.test(String(e?.message ?? ''));
+  return function call<T>(fn: () => Promise<T>): Promise<T> {
+    const run = async (): Promise<T> => {
+      for (let attempt = 0; ; attempt++) {
+        const wait = last + spacingMs - Date.now();
+        if (wait > 0) await sleep(wait);
+        last = Date.now();
+        try {
+          return await fn();
+        } catch (e) {
+          if (!is429(e) || attempt >= retries) {
+            if (is429(e)) throw new Error('The TON network service is busy (too many requests). Wait a minute and try again.');
+            throw e;
+          }
+          await sleep(1500 * (attempt + 1));
+        }
+      }
+    };
+    const p = tail.then(run, run);
+    tail = p.catch(() => undefined);
+    return p;
+  };
+}
+
+/** Signed external message (with deploy code if the wallet was never used) as a BoC. */
+export function buildExternalBoc(
+  wallet: ReturnType<typeof tonWallet>,
+  secretKey: Buffer,
+  seqno: number,
+  deployed: boolean,
+  message: MessageRelaxed,
+): Buffer {
+  const body = (wallet as any).createTransfer({
+    seqno,
+    secretKey,
+    sendMode: SendMode.PAY_GAS_SEPARATELY | SendMode.IGNORE_ERRORS,
+    messages: [message],
+  }) as Cell;
+  const ext = external({ to: wallet.address, init: deployed ? undefined : wallet.init, body });
+  return beginCell().store(storeMessage(ext)).endCell().toBoc();
+}
 
 /** TEP-74 jetton transfer body. forward 1 nanoton so the receiver (e.g. an exchange) sees the memo. */
 export function jettonTransferBody(p: { amount: bigint; to: Address; responseTo: Address; memo?: string; queryId: bigint }): Cell {
@@ -68,6 +117,13 @@ export function tonAddressFromPublicKey(publicKey: Uint8Array, version: TonWalle
   });
 }
 
+const queues = new Map<string, ReturnType<typeof createTonQueue>>();
+function queueFor(endpoint: string) {
+  let q = queues.get(endpoint);
+  if (!q) queues.set(endpoint, (q = createTonQueue()));
+  return q;
+}
+
 type Unsigned =
   | { kind: 'gram'; to: string; bounce: boolean; value: bigint; memo?: string; from: string }
   | { kind: 'jetton'; jettonWallet: string; body: string; from: string };
@@ -75,23 +131,29 @@ type Unsigned =
 export function tonAdapter(mode: NetworkMode, version: TonWalletVersion): ChainAdapter {
   const cfg = net(mode, 'ton');
   const client = new TonClient({ endpoint: cfg.toncenter, timeout: 15000 });
+  const call = queueFor(cfg.toncenter);
   const fmtOpts = { bounceable: false, urlSafe: true, testOnly: mode === 'testnet' };
 
   /** Our jetton wallet for a jetton master. Asked from the master contract (TEP-74 get_wallet_address). */
   async function jettonWalletOf(master: string, owner: string): Promise<Address> {
-    const r = await client.runMethod(Address.parse(master), 'get_wallet_address', [
+    const r = await call(() => client.runMethod(Address.parse(master), 'get_wallet_address', [
       { type: 'slice', cell: beginCell().storeAddress(Address.parse(owner)).endCell() },
-    ]);
+    ]));
     return r.stack.readAddress();
   }
 
-  async function jettonBalance(master: string, owner: string): Promise<bigint> {
-    const jw = await jettonWalletOf(master, owner);
-    const state = await client.getContractState(jw);
+  async function jettonBalanceAt(jw: Address): Promise<bigint> {
+    const state = await call(() => client.getContractState(jw));
     if (state.state !== 'active') return 0n; // never received this token
-    const r = await client.runMethod(jw, 'get_wallet_data');
+    const r = await call(() => client.runMethod(jw, 'get_wallet_data'));
     return r.stack.readBigNumber();
   }
+
+  async function jettonBalance(master: string, owner: string): Promise<bigint> {
+    return jettonBalanceAt(await jettonWalletOf(master, owner));
+  }
+
+  const gramBalance = (address: string) => call(() => client.getBalance(Address.parse(address)));
 
   return {
     chain: 'ton',
@@ -113,11 +175,11 @@ export function tonAdapter(mode: NetworkMode, version: TonWalletVersion): ChainA
       }
     },
     async getBalance(coin, address) {
-      return coin.contract ? jettonBalance(coin.contract, address) : client.getBalance(Address.parse(address));
+      return coin.contract ? jettonBalance(coin.contract, address) : gramBalance(address);
     },
     async prepare(draft: SendDraft): Promise<Prepared> {
       const parsed = Address.parseFriendly(draft.to);
-      const gram = await client.getBalance(Address.parse(draft.from));
+      const gram = await gramBalance(draft.from);
       const memo = draft.memo?.trim() || undefined;
       if (memo && memo.length > 120) throw new Error('Memo is too long (max 120 characters)');
       const notes: string[] = [];
@@ -125,7 +187,8 @@ export function tonAdapter(mode: NetworkMode, version: TonWalletVersion): ChainA
       if (!memo) notes.push(`No memo. Exchanges usually require a memo for ${draft.coin.symbol} deposits.`);
 
       if (draft.coin.contract) {
-        const [tokenBal, jw] = await Promise.all([jettonBalance(draft.coin.contract, draft.from), jettonWalletOf(draft.coin.contract, draft.from)]);
+        const jw = await jettonWalletOf(draft.coin.contract, draft.from);
+        const tokenBal = await jettonBalanceAt(jw);
         if (tokenBal < draft.amount) throw new Error(`Not enough ${draft.coin.symbol}`);
         if (gram < JETTON_GAS + TON_FEE_RESERVE) throw new Error('You need about 0.065 GRAM to pay the network fee for a USDT transfer');
         const body = jettonTransferBody({
@@ -181,18 +244,16 @@ export function tonAdapter(mode: NetworkMode, version: TonWalletVersion): ChainA
       try {
         const wallet = tonWallet(kp.publicKey, version, mode);
         if (wallet.address.toString(fmtOpts) !== u.from) throw new Error('Key does not match sending address');
-        const opened = client.open(wallet);
-        const seqno = await opened.getSeqno();
+        // Step by step (each through the queue) instead of the library's burst of calls.
+        const state = await call(() => client.getContractState(wallet.address));
+        const deployed = state.state === 'active';
+        const seqno = deployed ? (await call(() => client.runMethod(wallet.address, 'seqno'))).stack.readNumber() : 0;
         const message =
           u.kind === 'gram'
             ? internal({ to: u.to, value: u.value, bounce: u.bounce, body: u.memo })
             : internal({ to: Address.parse(u.jettonWallet), value: JETTON_GAS, bounce: true, body: Cell.fromBase64(u.body) });
-        await opened.sendTransfer({
-          seqno,
-          secretKey: kp.secretKey,
-          sendMode: SendMode.PAY_GAS_SEPARATELY | SendMode.IGNORE_ERRORS,
-          messages: [message],
-        });
+        const boc = buildExternalBoc(wallet, kp.secretKey, seqno, deployed, message);
+        await call(() => client.sendFile(boc));
         // TON has no tx hash until the message is processed; return seqno as a reference.
         return `seqno:${seqno}`;
       } finally {
