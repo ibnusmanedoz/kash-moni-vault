@@ -719,3 +719,39 @@ select:focus {
   gap: 8px;
   margin-top: 6px;
 }
+
+/* QR scanning */
+.amount-row textarea {
+  flex: 1;
+}
+.qr-btn {
+  padding: 0 12px;
+  display: grid;
+  place-items: center;
+}
+.ok-text {
+  color: var(--green);
+}
+.scan-box {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 1;
+  border-radius: 16px;
+  overflow: hidden;
+  background: #000;
+}
+.scan-box video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.scan-frame {
+  position: absolute;
+  inset: 15%;
+  border: 3px solid var(--gold);
+  border-radius: 16px;
+  box-shadow: 0 0 0 999px rgba(0, 0, 0, 0.35);
+}
+.file-btn {
+  cursor: pointer;
+}

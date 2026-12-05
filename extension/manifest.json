@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "KASH MONI VAULT",
   "short_name": "KMV",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Personal non-custodial wallet: BTC, ETH, BNB, POL, Arbitrum, TRX, Gram, Kaspa, Dash and USDT on 6 networks. Send and receive only.",
   "action": {
     "default_popup": "index.html",

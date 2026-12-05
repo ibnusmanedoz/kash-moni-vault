@@ -44,6 +44,20 @@ they never change what is sent. Testnet coins show no value.
   output. Max GRAM empties the TON wallet completely (you are warned, since USDT on TON then can't
   move until you add GRAM). The confirm screen always shows the exact amount and fee.
 
+### Order and QR codes
+
+- **Home order:** coins holding money come first, biggest USD value at the top (whatever display
+  currency you picked), then coins with a balance but no price, then empty coins.
+- **Receive:** every coin screen shows the address as a QR code.
+- **Send:** tap the QR button next to the address (or "Scan QR") to scan with the camera, or pick a
+  picture/screenshot of a QR code. Plain addresses and payment links are understood
+  (`bitcoin:...?amount=`, `dash:`, `tron:`, `kaspa:...?amount=`, `ton://transfer/...?amount=&text=`,
+  and Ethereum-style `ethereum:...@chainId` including token links). A code for another chain or
+  token is refused. Scanning only fills the form; every send check still runs on Review.
+- QR images are decoded on the device by **jsQR 1.4.0** (Apache-2.0, no dependencies, no network).
+- Android asks for camera permission the first time you scan. In the Chrome extension the popup
+  can't show the camera prompt: use **Open wallet in a tab**, or pick a screenshot instead.
+
 ### Constant or changing addresses?
 
 - **Account chains** (EVM, Tron, TON) have one permanent address. Every coin and token on that

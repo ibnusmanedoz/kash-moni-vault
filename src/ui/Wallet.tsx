@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { coinsFor, nativeSymbol, net } from '../core/networks';
+import { fiatValue, priceOf } from '../core/prices';
 import type { Prefs } from '../core/prefs';
 import type { Coin, SourceAddress } from '../core/types';
 import { addressKey } from '../core/wallet';
@@ -90,6 +91,21 @@ function shortError(e: any): string {
   return m.length > 80 ? m.slice(0, 80) + '...' : m;
 }
 
+/**
+ * Coins holding money first, biggest USD value at the top (whatever the display currency).
+ * Then coins with a balance but no price, then empty coins in their usual order.
+ */
+export function sortByWorth(coins: Coin[], balances: BalanceState, table?: import('../core/prices').PriceTable): Coin[] {
+  const rank = coins.map((c, i) => {
+    const bal = balances[c.id]?.value ?? 0n;
+    const p = table ? priceOf(c, 'usd', table) : undefined;
+    const usd = bal > 0n && p !== undefined ? fiatValue(bal, c.decimals, p) : -1n;
+    return { c, i, usd, has: bal > 0n };
+  });
+  rank.sort((a, b) => (a.usd === b.usd ? 0 : a.usd > b.usd ? -1 : 1) || Number(b.has) - Number(a.has) || a.i - b.i);
+  return rank.map((r) => r.c);
+}
+
 function badgeText(c: Coin): string {
   return c.symbol.replace(/^t/, '').slice(0, 4);
 }
@@ -103,9 +119,9 @@ export function Home(props: {
   onSettings: () => void;
   onLock: () => void;
 }) {
-  const coins = visibleCoins(props.prefs);
   const value = useFiatValue();
   const { fiat, state } = usePrices();
+  const coins = sortByWorth(visibleCoins(props.prefs), props.balances, props.prefs.mode === 'mainnet' ? state?.table : undefined);
   let total = 0n;
   let priced = 0;
   for (const c of coins) {

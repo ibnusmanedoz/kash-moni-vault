@@ -9,6 +9,10 @@ import { withSeed } from '../core/wallet';
 import { AddressText, ErrorBox, ExternalLink, PasswordField, Screen } from './components';
 import { fmt, parseAmount } from './format';
 import { FiatText, nativeCoinOf } from './fiat';
+import { ScanQr } from './ScanQr';
+import { parsePaymentQr, schemeMismatch } from '../core/payuri';
+import { evmNet, isEvm } from '../core/networks';
+import { formatUnits } from 'viem';
 
 type Step = 'form' | 'preparing' | 'confirm' | 'sending' | 'done';
 
@@ -41,6 +45,45 @@ export function Send(props: {
   const [password, setPassword] = useState('');
   const [result, setResult] = useState<string>('');
   const [max, setMax] = useState(false);
+  const [scanning, setScanning] = useState(false);
+  const [scanNote, setScanNote] = useState<string | null>(null);
+
+  /** Fills the form from a scanned QR. Nothing is sent; Review runs every check as usual. */
+  const applyScan = (text: string) => {
+    setScanning(false);
+    setError(null);
+    setScanNote(null);
+    let p;
+    try {
+      p = parsePaymentQr(text);
+    } catch (e: any) {
+      return setError(e.message);
+    }
+    const chainId = isEvm(coin.chain) ? evmNet(prefs.mode, coin.chain).chainId : undefined;
+    const mismatch = schemeMismatch(p, coin.chain, chainId);
+    if (mismatch) return setError(mismatch);
+    if (p.token && (!coin.contract || p.token.toLowerCase() !== coin.contract.toLowerCase())) {
+      return setError('This QR code asks for a different token than the one you are sending.');
+    }
+    if (coin.contract && p.scheme === 'ethereum' && !p.token && p.amountUnits !== undefined) {
+      return setError(`This QR code asks for the network coin, not ${coin.symbol}.`);
+    }
+    setTo(p.address);
+    const filled: string[] = ['address'];
+    let amount: string | undefined;
+    if (p.amountDecimal) amount = p.amountDecimal;
+    else if (p.amountUnits !== undefined) amount = formatUnits(p.amountUnits, coin.decimals);
+    if (amount && amount !== '0') {
+      setMax(false);
+      setAmountText(amount);
+      filled.push('amount');
+    }
+    if (p.memo && coin.chain === 'ton') {
+      setMemo(p.memo.slice(0, 120));
+      filled.push('memo');
+    }
+    setScanNote(`Filled from QR: ${filled.join(', ')}. Check them before you continue.`);
+  };
 
   const review = async () => {
     setError(null);
@@ -101,6 +144,8 @@ export function Send(props: {
       setStep('confirm');
     }
   };
+
+  if (scanning) return <ScanQr onResult={applyScan} onClose={() => setScanning(false)} />;
 
   if (step === 'done') {
     const link = result.startsWith('seqno:') ? adapter.explorerAddress(props.from) : adapter.explorerTx(result);
@@ -191,11 +236,25 @@ export function Send(props: {
       <div className="network-banner">
         Network: <b>{net(prefs.mode, coin.chain).label}</b>
       </div>
-      <label className="field">
-        <span>Receiving address</span>
-        <textarea rows={2} value={to} autoComplete="off" autoCapitalize="off" spellCheck={false} onChange={(e) => setTo(e.target.value)} />
-      </label>
-      <label className="field">
+      <div className="field">
+        <span>
+          Receiving address
+          <button type="button" className="link balance-link" onClick={() => setScanning(true)}>
+            Scan QR
+          </button>
+        </span>
+        <div className="amount-row">
+          <textarea rows={2} value={to} autoComplete="off" autoCapitalize="off" spellCheck={false} onChange={(e) => setTo(e.target.value)} />
+          <button type="button" className="max-btn qr-btn" onClick={() => setScanning(true)} aria-label="Scan QR code">
+            <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3z" fill="none" stroke="currentColor" strokeWidth="2" />
+              <path d="M14 14h3v3h-3zM18 18h3v3h-3zM18 14h3M14 18v3" fill="none" stroke="currentColor" strokeWidth="2" />
+            </svg>
+          </button>
+        </div>
+        {scanNote && <span className="small ok-text">{scanNote}</span>}
+      </div>
+      <div className="field">
         <span>
           Amount ({coin.symbol})
           {props.balance !== null && (
@@ -229,7 +288,7 @@ export function Send(props: {
         ) : (
           typed !== null && <FiatText coin={coin} amount={typed} className="fiat-line" />
         )}
-      </label>
+      </div>
       {coin.chain === 'ton' && (
         <label className="field">
           <span>Memo / comment (exchanges usually require it)</span>
