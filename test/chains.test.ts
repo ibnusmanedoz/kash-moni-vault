@@ -188,6 +188,7 @@ function mockUtxo(chain: 'btc' | 'dash', legacy: boolean) {
       rawTx: async (id) => raws[id],
       feeRate: async () => 2,
       broadcast: async (hex) => ((broadcast = hex), 'txid'),
+      history: async () => [],
     },
     explorerTx: (h) => h,
     explorerAddress: (a) => a,

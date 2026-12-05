@@ -5,7 +5,10 @@ import { ed25519 } from '@noble/curves/ed25519.js';
 import { deriveEd25519 } from '../core/keys';
 import { wipe } from '../core/bytes';
 import { net, PATHS } from '../core/networks';
-import type { ChainAdapter, NetworkMode, Prepared, SendDraft, TonWalletVersion } from '../core/types';
+import type { ChainAdapter, HistoryItem, NetworkMode, Prepared, SendDraft, TonWalletVersion } from '../core/types';
+import type { Transaction } from '@ton/core';
+import { getJson } from './http';
+import { base64ToHex } from './history';
 
 /** Upper bound we reserve for TON network fees when checking balance. */
 export const TON_FEE_RESERVE = 15_000_000n; // 0.015 GRAM
@@ -51,11 +54,13 @@ export function buildExternalBoc(
   seqno: number,
   deployed: boolean,
   message: MessageRelaxed,
+  sendAll = false,
 ): Buffer {
   const body = (wallet as any).createTransfer({
     seqno,
     secretKey,
-    sendMode: SendMode.PAY_GAS_SEPARATELY | SendMode.IGNORE_ERRORS,
+    // sendAll: mode 128 moves the whole remaining balance (fees come out of it). Never +32 (would destroy the wallet).
+    sendMode: sendAll ? SendMode.CARRY_ALL_REMAINING_BALANCE | SendMode.IGNORE_ERRORS : SendMode.PAY_GAS_SEPARATELY | SendMode.IGNORE_ERRORS,
     messages: [message],
   }) as Cell;
   const ext = external({ to: wallet.address, init: deployed ? undefined : wallet.init, body });
@@ -125,7 +130,7 @@ function queueFor(endpoint: string) {
 }
 
 type Unsigned =
-  | { kind: 'gram'; to: string; bounce: boolean; value: bigint; memo?: string; from: string }
+  | { kind: 'gram'; to: string; bounce: boolean; value: bigint; memo?: string; from: string; all: boolean }
   | { kind: 'jetton'; jettonWallet: string; body: string; from: string };
 
 export function tonAdapter(mode: NetworkMode, version: TonWalletVersion): ChainAdapter {
@@ -174,6 +179,18 @@ export function tonAdapter(mode: NetworkMode, version: TonWalletVersion): ChainA
         return false;
       }
     },
+    async getHistory(coin, addresses) {
+      const me = Address.parse(addresses[0]);
+      if (coin.contract) {
+        const v3 = cfg.toncenter.replace('/api/v2/jsonRPC', '/api/v3');
+        const r = await call(() =>
+          getJson<any>(`${v3}/jetton/transfers?owner_address=${me.toRawString()}&jetton_master=${coin.contract}&limit=25&offset=0&sort=desc`),
+        );
+        return parseJettonTransfers(r, me);
+      }
+      const txs = await call(() => client.getTransactions(me, { limit: 25, archival: false }));
+      return txs.map((t) => gramHistoryItem(t, me)).filter((h): h is HistoryItem => !!h);
+    },
     async getBalance(coin, address) {
       return coin.contract ? jettonBalance(coin.contract, address) : gramBalance(address);
     },
@@ -189,10 +206,13 @@ export function tonAdapter(mode: NetworkMode, version: TonWalletVersion): ChainA
       if (draft.coin.contract) {
         const jw = await jettonWalletOf(draft.coin.contract, draft.from);
         const tokenBal = await jettonBalanceAt(jw);
-        if (tokenBal < draft.amount) throw new Error(`Not enough ${draft.coin.symbol}`);
+        const amount = draft.max ? tokenBal : draft.amount;
+        if (amount <= 0n) throw new Error(`No ${draft.coin.symbol} to send`);
+        if (tokenBal < amount) throw new Error(`Not enough ${draft.coin.symbol}`);
+        if (draft.max) notes.push(`Sends your whole ${draft.coin.symbol} balance.`);
         if (gram < JETTON_GAS + TON_FEE_RESERVE) throw new Error('You need about 0.065 GRAM to pay the network fee for a USDT transfer');
         const body = jettonTransferBody({
-          amount: draft.amount,
+          amount,
           to: parsed.address,
           responseTo: Address.parse(draft.from),
           memo,
@@ -217,14 +237,20 @@ export function tonAdapter(mode: NetworkMode, version: TonWalletVersion): ChainA
         };
       }
 
-      if (gram < draft.amount + TON_FEE_RESERVE) throw new Error('Not enough GRAM for amount plus network fee (about 0.015)');
+      const amount = draft.max ? gram - TON_FEE_RESERVE : draft.amount;
+      if (amount <= 0n) throw new Error('Not enough GRAM to cover the network fee');
+      if (!draft.max && gram < amount + TON_FEE_RESERVE) throw new Error('Not enough GRAM for amount plus network fee (about 0.015)');
+      if (draft.max) {
+        notes.push('Sends your entire GRAM balance. The receiver gets it minus the actual network fee (the amount shown is an estimate).');
+        notes.push('Warning: your TON wallet will be empty, so you cannot move USDT on TON until you add some GRAM again.');
+      }
       notes.push(parsed.isBounceable ? 'Bounceable address: if the receiver wallet is not active, funds return to you.' : 'Non-bounceable address.');
       notes.push('Network fee is an estimate; unused fee stays in your wallet.');
       return {
         preview: {
           network: cfg.label,
           to: draft.to,
-          amount: draft.amount,
+          amount,
           amountSymbol: draft.coin.symbol,
           amountDecimals: 9,
           fee: TON_FEE_RESERVE,
@@ -233,7 +259,7 @@ export function tonAdapter(mode: NetworkMode, version: TonWalletVersion): ChainA
           memo,
           notes,
         },
-        unsigned: { kind: 'gram', to: draft.to, bounce: parsed.isBounceable, value: draft.amount, memo, from: draft.from } satisfies Unsigned,
+        unsigned: { kind: 'gram', to: draft.to, bounce: parsed.isBounceable, value: draft.max ? 0n : amount, memo, from: draft.from, all: !!draft.max } satisfies Unsigned,
       };
     },
     async signAndBroadcast(prepared, seed) {
@@ -252,7 +278,7 @@ export function tonAdapter(mode: NetworkMode, version: TonWalletVersion): ChainA
           u.kind === 'gram'
             ? internal({ to: u.to, value: u.value, bounce: u.bounce, body: u.memo })
             : internal({ to: Address.parse(u.jettonWallet), value: JETTON_GAS, bounce: true, body: Cell.fromBase64(u.body) });
-        const boc = buildExternalBoc(wallet, kp.secretKey, seqno, deployed, message);
+        const boc = buildExternalBoc(wallet, kp.secretKey, seqno, deployed, message, u.kind === 'gram' && u.all);
         await call(() => client.sendFile(boc));
         // TON has no tx hash until the message is processed; return seqno as a reference.
         return `seqno:${seqno}`;
@@ -260,7 +286,52 @@ export function tonAdapter(mode: NetworkMode, version: TonWalletVersion): ChainA
         kp.secretKey.fill(0);
       }
     },
-    explorerTx: () => `${cfg.explorer}`,
+    explorerTx: (h) => (/^[0-9a-f]{64}$/i.test(h) ? `${cfg.explorer}/transaction/${h}` : `${cfg.explorer}`),
     explorerAddress: (a) => `${cfg.explorer}/${a}`,
   };
+}
+
+// ---------- history (exported for tests) ----------
+const friendly = (a: Address | null | undefined) => (a ? a.toString({ bounceable: false, urlSafe: true }) : undefined);
+
+export function gramHistoryItem(tx: Transaction, me: Address): HistoryItem | null {
+  const hash = tx.hash().toString('hex');
+  const time = tx.now * 1000;
+  const fee = tx.totalFees.coins;
+  const outs = [...tx.outMessages.values()].filter((m) => m.info.type === 'internal');
+  const sent = outs.reduce((s, m) => s + (m.info.type === 'internal' ? m.info.value.coins : 0n), 0n);
+  const inInfo = tx.inMessage?.info;
+  const aborted = tx.description.type === 'generic' && (tx.description as any).aborted === true;
+  if (outs.length) {
+    const dest = outs[0].info.type === 'internal' ? outs[0].info.dest : undefined;
+    const toSelf = dest && dest.equals(me);
+    return { hash, time, direction: toSelf ? 'self' : 'out', amount: sent, counterparty: friendly(dest), fee, status: aborted ? 'failed' : 'confirmed' };
+  }
+  if (inInfo?.type === 'internal' && inInfo.value.coins > 0n) {
+    return { hash, time, direction: 'in', amount: inInfo.value.coins, counterparty: friendly(inInfo.src), status: 'confirmed' };
+  }
+  return null; // e.g. a deploy with no value moved
+}
+
+export function parseJettonTransfers(r: any, me: Address): HistoryItem[] {
+  const parse = (a?: string) => {
+    try {
+      return a ? Address.parse(a) : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  return (Array.isArray(r?.jetton_transfers) ? r.jetton_transfers : []).map((t: any) => {
+    const src = parse(t.source);
+    const dst = parse(t.destination);
+    const outgoing = !!src && src.equals(me);
+    return {
+      hash: t.transaction_hash ? base64ToHex(t.transaction_hash) : '',
+      time: Number(t.transaction_now ?? 0) * 1000,
+      direction: outgoing && dst?.equals(me) ? 'self' : outgoing ? 'out' : 'in',
+      amount: BigInt(t.amount ?? 0),
+      counterparty: friendly(outgoing ? dst : src),
+      status: t.transaction_aborted ? 'failed' : 'confirmed',
+    } satisfies HistoryItem;
+  });
 }

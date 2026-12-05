@@ -30,6 +30,19 @@ export interface SendDraft {
   amount: bigint; // smallest unit
   memo?: string; // TON comment
   feeLevel: 'slow' | 'normal' | 'fast';
+  /** Send everything: native coins deduct the fee from the amount; tokens send the full token balance. */
+  max?: boolean;
+}
+
+/** One line in a coin's activity list. Amounts are absolute values in the smallest unit. */
+export interface HistoryItem {
+  hash: string;
+  time: number; // epoch ms (0 if unknown, e.g. pending)
+  direction: 'in' | 'out' | 'self';
+  amount: bigint;
+  counterparty?: string;
+  fee?: bigint;
+  status: 'confirmed' | 'pending' | 'failed';
 }
 
 /** What the confirm screen shows. Built from the actual unsigned transaction, never the form. */
@@ -64,6 +77,8 @@ export interface ChainAdapter {
   getBalance(coin: Coin, address: string): Promise<bigint>;
   /** UTXO chains: has this address ever received anything? (used to discover addresses after a restore) */
   hasHistory?(address: string): Promise<boolean>;
+  /** Recent activity for this coin across our addresses (newest first). Absent where no free API exists. */
+  getHistory?(coin: Coin, addresses: string[]): Promise<HistoryItem[]>;
   /** Builds the unsigned transaction and its preview. */
   prepare(draft: SendDraft): Promise<Prepared>;
   /** Signs with keys derived from seed and broadcasts. Returns the tx hash. */

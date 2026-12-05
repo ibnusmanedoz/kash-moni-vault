@@ -19,7 +19,8 @@ import { keccak_256 } from '@noble/hashes/sha3.js';
 import { deriveSecp256k1 } from '../core/keys';
 import { fromHex, toHex, wipe } from '../core/bytes';
 import { evmNet, PATHS } from '../core/networks';
-import type { ChainAdapter, EvmChainId, NetworkMode, Prepared, SendDraft } from '../core/types';
+import type { ChainAdapter, EvmChainId, HistoryItem, NetworkMode, Prepared, SendDraft } from '../core/types';
+import { getJson } from './http';
 
 /** Address from a private key without converting the key to a string. */
 export function evmAddressFromPrivateKey(priv: Uint8Array): `0x${string}` {
@@ -84,6 +85,18 @@ export function evmAdapter(mode: NetworkMode, chain: EvmChainId): ChainAdapter {
     validateAddress(address) {
       return isAddress(address, { strict: true });
     },
+    ...(cfg.history
+      ? {
+          async getHistory(coin, addresses) {
+            const me = addresses[0];
+            const url = coin.contract
+              ? `${cfg.history}/addresses/${me}/token-transfers?type=ERC-20&token=${coin.contract}`
+              : `${cfg.history}/addresses/${me}/transactions`;
+            const r = await getJson<any>(url);
+            return coin.contract ? parseBlockscoutTokenTransfers(r, me) : parseBlockscoutTxs(r, me);
+          },
+        }
+      : {}),
     async getBalance(coin, address) {
       if (coin.contract) {
         return client.readContract({
@@ -101,39 +114,52 @@ export function evmAdapter(mode: NetworkMode, chain: EvmChainId): ChainAdapter {
       const chainId = await client.getChainId();
       if (chainId !== cfg.chainId) throw new Error(`RPC returned chain ${chainId}, expected ${cfg.chainId}`);
       const token = draft.coin.contract as `0x${string}` | undefined;
-      const call = token
-        ? { to: getAddress(token), value: 0n, data: encodeFunctionData({ abi: erc20Abi, functionName: 'transfer', args: [to, draft.amount] }) }
-        : { to, value: draft.amount, data: undefined };
+      const tokenBal = token
+        ? await client.readContract({ address: token, abi: erc20Abi, functionName: 'balanceOf', args: [from] })
+        : 0n;
+      // Max: tokens send the whole token balance; native coins are sized after the fee is known.
+      let amount = draft.max && token ? tokenBal : draft.amount;
+      const callFor = (value: bigint) =>
+        token
+          ? { to: getAddress(token), value: 0n, data: encodeFunctionData({ abi: erc20Abi, functionName: 'transfer', args: [to, amount] }) }
+          : { to, value, data: undefined };
+      const estimateCall = callFor(draft.max && !token ? 0n : amount);
       const [nonce, gasEst, nativeBal] = await Promise.all([
         client.getTransactionCount({ address: from, blockTag: 'pending' }),
-        client.estimateGas({ account: from, to: call.to, value: call.value, data: call.data }),
+        client.estimateGas({ account: from, to: estimateCall.to, value: estimateCall.value, data: estimateCall.data }),
         client.getBalance({ address: from }),
       ]);
       const gas = token ? (gasEst * 13n) / 10n : gasEst;
       const bump = draft.feeLevel === 'fast' ? 15n : draft.feeLevel === 'slow' ? 9n : 10n;
-      let tx: Unsigned['tx'];
+      let fees: { type: 'eip1559'; maxFeePerGas: bigint; maxPriorityFeePerGas: bigint } | { type: 'legacy'; gasPrice: bigint };
       let maxFee: bigint;
       try {
         const f = await client.estimateFeesPerGas({ type: 'eip1559' });
         const prio = (f.maxPriorityFeePerGas * bump) / 10n;
         const maxFeePerGas = f.maxFeePerGas + prio - f.maxPriorityFeePerGas;
-        tx = { type: 'eip1559', chainId, nonce, gas, maxFeePerGas, maxPriorityFeePerGas: prio, ...call };
+        fees = { type: 'eip1559', maxFeePerGas, maxPriorityFeePerGas: prio };
         maxFee = gas * maxFeePerGas;
       } catch {
         const gasPrice = ((await client.getGasPrice()) * bump) / 10n;
-        tx = { type: 'legacy', chainId, nonce, gas, gasPrice, ...call };
+        fees = { type: 'legacy', gasPrice };
         maxFee = gas * gasPrice;
       }
+      if (draft.max && !token) {
+        amount = nativeBal - maxFee;
+        if (amount <= 0n) throw new Error(`Not enough ${nativeSym} to cover the network fee`);
+      }
+      const tx: Unsigned['tx'] = { chainId, nonce, gas, ...fees, ...callFor(amount) } as Unsigned['tx'];
       if (token) {
-        const tokenBal = await client.readContract({ address: token, abi: erc20Abi, functionName: 'balanceOf', args: [from] });
-        if (tokenBal < draft.amount) throw new Error(`Not enough ${draft.coin.symbol}`);
+        if (amount <= 0n) throw new Error(`No ${draft.coin.symbol} to send`);
+        if (tokenBal < amount) throw new Error(`Not enough ${draft.coin.symbol}`);
         if (nativeBal < maxFee) throw new Error(`Not enough ${nativeSym} to pay the network fee`);
-      } else if (nativeBal < draft.amount + maxFee) {
+      } else if (nativeBal < amount + maxFee) {
         throw new Error(`Not enough ${nativeSym} for amount plus network fee`);
       }
       const shown = describeEvmTx(tx, token);
       const notes: string[] = [];
       if (token) notes.push(`Token transfer via contract ${token}. Fee is paid in ${nativeSym}.`);
+      if (draft.max) notes.push(token ? `Sends your whole ${draft.coin.symbol} balance.` : `Sends everything minus the maximum network fee. If the real fee is lower, a tiny amount of ${nativeSym} stays behind.`);
       notes.push('The same 0x address exists on every EVM network. Make sure the receiver expects this network.');
       return {
         preview: {
@@ -165,4 +191,48 @@ export function evmAdapter(mode: NetworkMode, chain: EvmChainId): ChainAdapter {
     explorerTx: (h) => `${cfg.explorer}/tx/${h}`,
     explorerAddress: (a) => `${cfg.explorer}/address/${a}`,
   };
+}
+
+// ---------- Blockscout history parsers (exported for tests) ----------
+const same = (a?: string, b?: string) => !!a && !!b && a.toLowerCase() === b.toLowerCase();
+const isoMs = (t?: string) => (t ? Date.parse(t) || 0 : 0);
+
+export function parseBlockscoutTxs(r: any, me: string): HistoryItem[] {
+  const out: HistoryItem[] = [];
+  for (const t of Array.isArray(r?.items) ? r.items : []) {
+    const value = BigInt(t.value ?? 0);
+    if (value === 0n) continue; // contract calls (e.g. token sends) show in the token's own list
+    const from = t.from?.hash;
+    const to = t.to?.hash;
+    const outgoing = same(from, me);
+    const direction = outgoing && same(to, me) ? 'self' : outgoing ? 'out' : 'in';
+    out.push({
+      hash: String(t.hash),
+      time: isoMs(t.timestamp),
+      direction,
+      amount: value,
+      counterparty: outgoing ? to : from,
+      fee: t.fee?.value !== undefined ? BigInt(t.fee.value) : undefined,
+      status: t.status === 'error' ? 'failed' : t.block_number == null && !t.block ? 'pending' : 'confirmed',
+    });
+  }
+  return out.slice(0, 25);
+}
+
+export function parseBlockscoutTokenTransfers(r: any, me: string): HistoryItem[] {
+  const out: HistoryItem[] = [];
+  for (const t of Array.isArray(r?.items) ? r.items : []) {
+    const from = t.from?.hash;
+    const to = t.to?.hash;
+    const outgoing = same(from, me);
+    out.push({
+      hash: String(t.transaction_hash ?? t.tx_hash),
+      time: isoMs(t.timestamp),
+      direction: outgoing && same(to, me) ? 'self' : outgoing ? 'out' : 'in',
+      amount: BigInt(t.total?.value ?? 0),
+      counterparty: outgoing ? to : from,
+      status: 'confirmed',
+    });
+  }
+  return out.slice(0, 25);
 }

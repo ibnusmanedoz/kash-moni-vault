@@ -7,6 +7,8 @@ export interface EvmNet {
   rpc: string;
   explorer: string;
   native: string;
+  /** Blockscout API for activity history (no free history API exists for BNB Chain). */
+  history?: string;
 }
 
 /**
@@ -16,10 +18,10 @@ export interface EvmNet {
  */
 export const NETWORKS = {
   mainnet: {
-    eth: { label: 'Ethereum', chainId: 1, rpc: 'https://ethereum-rpc.publicnode.com', explorer: 'https://etherscan.io', native: 'ETH' },
+    eth: { label: 'Ethereum', chainId: 1, rpc: 'https://ethereum-rpc.publicnode.com', explorer: 'https://etherscan.io', native: 'ETH', history: 'https://eth.blockscout.com/api/v2' },
     bsc: { label: 'BNB Chain', chainId: 56, rpc: 'https://bsc-rpc.publicnode.com', explorer: 'https://bscscan.com', native: 'BNB' },
-    polygon: { label: 'Polygon', chainId: 137, rpc: 'https://polygon-bor-rpc.publicnode.com', explorer: 'https://polygonscan.com', native: 'POL' },
-    arbitrum: { label: 'Arbitrum One', chainId: 42161, rpc: 'https://arbitrum-one-rpc.publicnode.com', explorer: 'https://arbiscan.io', native: 'ETH' },
+    polygon: { label: 'Polygon', chainId: 137, rpc: 'https://polygon-bor-rpc.publicnode.com', explorer: 'https://polygonscan.com', native: 'POL', history: 'https://polygon.blockscout.com/api/v2' },
+    arbitrum: { label: 'Arbitrum One', chainId: 42161, rpc: 'https://arbitrum-one-rpc.publicnode.com', explorer: 'https://arbiscan.io', native: 'ETH', history: 'https://arbitrum.blockscout.com/api/v2' },
     btc: { label: 'Bitcoin', esplora: 'https://mempool.space/api', explorer: 'https://mempool.space', coinType: 0 },
     dash: { label: 'Dash', insight: 'https://insight.dash.org/insight-api', explorer: 'https://insight.dash.org/insight', coinType: 5 },
     tron: { label: 'Tron', api: 'https://api.trongrid.io', explorer: 'https://tronscan.org/#' },
@@ -27,10 +29,10 @@ export const NETWORKS = {
     kaspa: { label: 'Kaspa', api: 'https://api.kaspa.org', explorer: 'https://explorer.kaspa.org', prefix: 'kaspa' },
   },
   testnet: {
-    eth: { label: 'Ethereum Sepolia (testnet)', chainId: 11155111, rpc: 'https://ethereum-sepolia-rpc.publicnode.com', explorer: 'https://sepolia.etherscan.io', native: 'ETH' },
+    eth: { label: 'Ethereum Sepolia (testnet)', chainId: 11155111, rpc: 'https://ethereum-sepolia-rpc.publicnode.com', explorer: 'https://sepolia.etherscan.io', native: 'ETH', history: 'https://eth-sepolia.blockscout.com/api/v2' },
     bsc: { label: 'BNB Chain testnet', chainId: 97, rpc: 'https://bsc-testnet-rpc.publicnode.com', explorer: 'https://testnet.bscscan.com', native: 'BNB' },
     polygon: { label: 'Polygon Amoy (testnet)', chainId: 80002, rpc: 'https://polygon-amoy-bor-rpc.publicnode.com', explorer: 'https://amoy.polygonscan.com', native: 'POL' },
-    arbitrum: { label: 'Arbitrum Sepolia (testnet)', chainId: 421614, rpc: 'https://arbitrum-sepolia-rpc.publicnode.com', explorer: 'https://sepolia.arbiscan.io', native: 'ETH' },
+    arbitrum: { label: 'Arbitrum Sepolia (testnet)', chainId: 421614, rpc: 'https://arbitrum-sepolia-rpc.publicnode.com', explorer: 'https://sepolia.arbiscan.io', native: 'ETH', history: 'https://arbitrum-sepolia.blockscout.com/api/v2' },
     btc: { label: 'Bitcoin testnet4', esplora: 'https://mempool.space/testnet4/api', explorer: 'https://mempool.space/testnet4', coinType: 1 },
     dash: { label: 'Dash testnet', insight: 'https://testnet-insight.dash.org/insight-api', explorer: 'https://testnet-insight.dash.org/insight', coinType: 1 },
     tron: { label: 'Tron Nile (testnet)', api: 'https://nile.trongrid.io', explorer: 'https://nile.tronscan.org/#' },
@@ -61,7 +63,7 @@ export function allHosts(): string[] {
   const hosts = new Set<string>([new URL(PRICE_API).host]);
   for (const mode of ['mainnet', 'testnet'] as const) {
     for (const cfg of Object.values(NETWORKS[mode]) as Record<string, unknown>[]) {
-      for (const key of ['rpc', 'esplora', 'insight', 'api', 'toncenter']) {
+      for (const key of ['rpc', 'esplora', 'insight', 'api', 'toncenter', 'history']) {
         const v = cfg[key];
         if (typeof v === 'string') hosts.add(new URL(v).host);
       }

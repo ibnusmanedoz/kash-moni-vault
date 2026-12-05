@@ -7,6 +7,7 @@ import { fromHex, toHex, wipe } from '../core/bytes';
 import { net, PATHS } from '../core/networks';
 import type { ChainAdapter, NetworkMode, Prepared, SendDraft, SourceAddress } from '../core/types';
 import { getJson, getText } from './http';
+import { decimalToUnits, mergeHistory, utxoHistoryItem, type UtxoTxView } from './history';
 
 export const DUST = 546n;
 
@@ -32,6 +33,7 @@ export interface UtxoSpec {
     rawTx(txid: string): Promise<string>;
     feeRate(level: SendDraft['feeLevel']): Promise<number>;
     broadcast(hex: string): Promise<string>;
+    history(address: string): Promise<UtxoTxView[]>;
   };
   explorerTx: (h: string) => string;
   explorerAddress: (a: string) => string;
@@ -92,8 +94,13 @@ export function utxoAdapter(spec: UtxoSpec): ChainAdapter {
     },
     getBalance: (_coin, address) => spec.api.balance(address),
     hasHistory: (address) => spec.api.hasHistory(address),
+    async getHistory(_coin, addresses) {
+      const own = new Set(addresses);
+      const lists = await Promise.all(addresses.map((a) => spec.api.history(a)));
+      return mergeHistory(lists.map((l) => l.map((tx) => utxoHistoryItem(tx, own))));
+    },
     async prepare(draft: SendDraft): Promise<Prepared> {
-      if (draft.amount < DUST) throw new Error(`Amount is below the ${spec.symbol} dust limit (546 units)`);
+      if (!draft.max && draft.amount < DUST) throw new Error(`Amount is below the ${spec.symbol} dust limit (546 units)`);
       const sources: SourceAddress[] = draft.sources.length ? draft.sources : [{ index: 0, address: draft.from }];
       const [lists, rate] = await Promise.all([Promise.all(sources.map((s) => spec.api.utxos(s.address))), spec.api.feeRate(draft.feeLevel)]);
       const scripts: Record<string, number> = {};
@@ -113,17 +120,15 @@ export function utxoAdapter(spec: UtxoSpec): ChainAdapter {
         }
       }
       if (!inputs.length) throw new Error(`No ${spec.symbol} to send`);
-      const sel = btc.selectUTXO(inputs, [{ address: draft.to.trim(), amount: draft.amount }], 'default', {
-        feePerByte: BigInt(Math.max(1, Math.ceil(rate))),
-        changeAddress: draft.from,
-        bip69: true,
-        createTx: true,
-        network: spec.network,
-        dust: DUST,
-      });
-      if (!sel || !sel.tx) throw new Error(`Not enough ${spec.symbol} for amount plus network fee`);
+      const opts = { feePerByte: BigInt(Math.max(1, Math.ceil(rate))), bip69: true, createTx: true, network: spec.network, dust: DUST };
+      // Max: spend every coin into a single output to the recipient; the fee comes out of it.
+      const sel = draft.max
+        ? btc.selectUTXO(inputs, [], 'all', { ...opts, changeAddress: draft.to.trim() })
+        : btc.selectUTXO(inputs, [{ address: draft.to.trim(), amount: draft.amount }], 'default', { ...opts, changeAddress: draft.from });
+      if (!sel || !sel.tx) throw new Error(draft.max ? `Not enough ${spec.symbol} to cover the network fee` : `Not enough ${spec.symbol} for amount plus network fee`);
       const shown = describeUtxoTx(sel.tx, spec.network, sources.map((s) => s.address));
       const notes = [`Fee rate about ${Math.ceil(rate)} per byte.`];
+      if (draft.max) notes.push(`Sends all your ${spec.symbol} from every address; the network fee is taken out of the amount.`);
       if (shown.outputs > 1) notes.push(`Change returns to your main ${spec.symbol} address (#0).`);
       if (sel.tx.inputsLength > 1) notes.push(`Spends ${sel.tx.inputsLength} coins from your addresses.`);
       if (unconfirmed) notes.push('Some of your coins are still unconfirmed.');
@@ -212,6 +217,9 @@ export function btcAdapter(mode: NetworkMode): ChainAdapter {
       async broadcast(hex) {
         return (await getText(`${cfg.esplora}/tx`, { method: 'POST', body: hex })).trim();
       },
+      async history(a) {
+        return parseEsploraTxs(await getJson<any[]>(`${cfg.esplora}/address/${a}/txs`));
+      },
     },
     explorerTx: (h) => `${cfg.explorer}/tx/${h}`,
     explorerAddress: (a) => `${cfg.explorer}/address/${a}`,
@@ -266,8 +274,37 @@ export function dashAdapter(mode: NetworkMode): ChainAdapter {
         });
         return r.txid;
       },
+      async history(a) {
+        return parseInsightTxs(await getJson<any>(`${cfg.insight}/txs?address=${a}&pageNum=0`));
+      },
     },
     explorerTx: (h) => `${cfg.explorer}/tx/${h}`,
     explorerAddress: (a) => `${cfg.explorer}/address/${a}`,
   });
+}
+
+// ---------- history parsers (exported for tests) ----------
+export function parseEsploraTxs(txs: any[]): UtxoTxView[] {
+  return (Array.isArray(txs) ? txs : []).map((t) => ({
+    hash: String(t.txid),
+    time: t.status?.block_time ? t.status.block_time * 1000 : 0,
+    status: t.status?.confirmed ? 'confirmed' : 'pending',
+    inputs: (t.vin ?? []).map((i: any) => ({ address: i.prevout?.scriptpubkey_address, value: BigInt(i.prevout?.value ?? 0) })),
+    outputs: (t.vout ?? []).map((o: any) => ({ address: o.scriptpubkey_address, value: BigInt(o.value ?? 0) })),
+    fee: t.fee !== undefined ? BigInt(t.fee) : undefined,
+  }));
+}
+
+export function parseInsightTxs(r: any): UtxoTxView[] {
+  return (Array.isArray(r?.txs) ? r.txs : []).map((t: any) => ({
+    hash: String(t.txid),
+    time: t.time ? t.time * 1000 : 0,
+    status: (t.confirmations ?? 0) > 0 ? 'confirmed' : 'pending',
+    inputs: (t.vin ?? []).map((i: any) => ({
+      address: i.addr,
+      value: i.valueSat !== undefined ? BigInt(i.valueSat) : decimalToUnits(i.value ?? '0', 8),
+    })),
+    outputs: (t.vout ?? []).map((o: any) => ({ address: o.scriptPubKey?.addresses?.[0], value: decimalToUnits(o.value ?? '0', 8) })),
+    fee: t.fees !== undefined ? decimalToUnits(t.fees, 8) : undefined,
+  }));
 }

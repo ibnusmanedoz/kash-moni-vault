@@ -4,8 +4,10 @@ import { toHex, wipe } from '../core/bytes';
 import { net, PATHS } from '../core/networks';
 import type { ChainAdapter, Coin, NetworkMode, Prepared, SendDraft, SourceAddress } from '../core/types';
 import { getJson } from './http';
+import { mergeHistory, utxoHistoryItem, type UtxoTxView } from './history';
 import {
   addressFromPrivateKey,
+  buildSweep,
   buildTransfer,
   decodeAddress,
   payToAddressScript,
@@ -70,6 +72,15 @@ export function kaspaAdapter(mode: NetworkMode): ChainAdapter {
         return BigInt(r.balance) > 0n;
       }
     },
+    async getHistory(_coin, addresses) {
+      const own = new Set(addresses);
+      const lists = await Promise.all(
+        addresses.map((a) =>
+          getJson<any[]>(`${cfg.api}/addresses/${enc(a)}/full-transactions?limit=20&resolve_previous_outpoints=light`).then(parseKaspaTxs),
+        ),
+      );
+      return mergeHistory(lists.map((l) => l.map((tx) => utxoHistoryItem(tx, own))));
+    },
     async getBalance(_coin: Coin, address) {
       const r = await getJson<{ balance: string | number }>(`${cfg.api}/addresses/${enc(address)}/balance`);
       return BigInt(r.balance);
@@ -103,11 +114,12 @@ export function kaspaAdapter(mode: NetworkMode): ChainAdapter {
       } catch {
         feerate = 1;
       }
-      const built = buildTransfer(utxos, toScript, draft.amount, fromScript, feerate);
+      const built = draft.max ? buildSweep(utxos, toScript, feerate) : buildTransfer(utxos, toScript, draft.amount, fromScript, feerate);
       // Preview is read back from the built transaction, not from the form.
       const out = built.tx.outputs[0];
       if (out.scriptPublicKey !== toScript) throw new Error('Internal error: output mismatch');
       const notes: string[] = [];
+      if (draft.max) notes.push(`Sends all your KAS${utxos.length > 80 ? ' (largest 80 coins; send again for the rest)' : ''}; the network fee is taken out of the amount.`);
       if (built.changeDropped > 0n) notes.push('Leftover change below 0.2 KAS is added to the network fee.');
       if (built.tx.outputs.length > 1) notes.push('Change returns to your main Kaspa address (#0).');
       if (built.tx.inputs.length > 1) notes.push(`Spends ${built.tx.inputs.length} coins from your addresses.`);
@@ -160,4 +172,14 @@ export function kaspaAdapter(mode: NetworkMode): ChainAdapter {
     explorerTx: (h) => `${cfg.explorer}/txs/${h}`,
     explorerAddress: (a) => `${cfg.explorer}/addresses/${a}`,
   };
+}
+
+export function parseKaspaTxs(txs: any[]): UtxoTxView[] {
+  return (Array.isArray(txs) ? txs : []).map((t) => ({
+    hash: String(t.transaction_id),
+    time: Number(t.block_time ?? 0),
+    status: t.is_accepted ? 'confirmed' : 'pending',
+    inputs: (t.inputs ?? []).map((i: any) => ({ address: i.previous_outpoint_address, value: BigInt(i.previous_outpoint_amount ?? 0) })),
+    outputs: (t.outputs ?? []).map((o: any) => ({ address: o.script_public_key_address, value: BigInt(o.amount ?? 0) })),
+  }));
 }

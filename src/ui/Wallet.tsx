@@ -8,6 +8,7 @@ import type { AddressBook } from '../platform';
 import { AddressText, ExternalLink, Qr, Screen, copyWithAutoClear } from './components';
 import { fmt } from './format';
 import { FiatSwitch, FiatText, UnitPrice, formatFiat, useFiatValue, usePrices } from './fiat';
+import { Activity } from './Activity';
 
 export type BalanceState = Record<string, { value?: bigint; error?: string; loading?: boolean }>;
 
@@ -243,6 +244,13 @@ export function CoinView(props: {
       <button className="primary" onClick={props.onSend}>
         Send {coin.symbol}
       </button>
+      <Activity
+        coin={coin}
+        adapter={adapter}
+        addresses={sourcesFor(coin, prefs, props.addresses).map((s) => s.address)}
+        mode={prefs.mode}
+        refreshKey={props.balance?.value !== undefined ? Number(props.balance.value % 1000003n) : 0}
+      />
     </Screen>
   );
 }

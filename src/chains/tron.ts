@@ -2,7 +2,7 @@
 import { deriveSecp256k1 } from '../core/keys';
 import { fromHex, toHex, wipe } from '../core/bytes';
 import { net, PATHS } from '../core/networks';
-import type { ChainAdapter, NetworkMode, Prepared, SendDraft } from '../core/types';
+import type { ChainAdapter, HistoryItem, NetworkMode, Prepared, SendDraft } from '../core/types';
 import { getJson } from './http';
 import {
   decodeTronAddress,
@@ -78,6 +78,15 @@ export function tronAdapter(mode: NetworkMode): ChainAdapter {
       }
     },
     validateAddress: isTronAddress,
+    async getHistory(coin, addresses) {
+      const me = addresses[0];
+      if (coin.contract) {
+        const r = await getJson<any>(`${cfg.api}/v1/accounts/${me}/transactions/trc20?limit=25&contract_address=${coin.contract}`);
+        return parseTrc20History(r, me);
+      }
+      const r = await getJson<any>(`${cfg.api}/v1/accounts/${me}/transactions?limit=40`);
+      return parseTrxHistory(r, me);
+    },
     async getBalance(coin, address) {
       return coin.contract ? tokenBalance(coin.contract, address) : trxBalance(address);
     },
@@ -104,20 +113,26 @@ export function tronAdapter(mode: NetworkMode): ChainAdapter {
       let maxFee: bigint;
 
       if (!draft.coin.contract) {
-        raw = { ...base, contract: { kind: 'transfer', owner, to, amount: draft.amount } };
         // Bandwidth (~270 bytes) is usually free once a day; activating a new account costs about 1.1 TRX.
         maxFee = receiverExists ? 300_000n : 1_100_000n + 300_000n;
+        const amount = draft.max ? trx - maxFee : draft.amount;
+        if (amount <= 0n) throw new Error('Not enough TRX to cover the network fee');
+        raw = { ...base, contract: { kind: 'transfer', owner, to, amount } };
+        if (draft.max) notes.push('Sends all your TRX except what the network fee may need. Unused fee stays in your wallet.');
         if (!receiverExists) notes.push('This address has never been used on Tron. Activating it costs about 1.1 TRX extra.');
-        if (trx < draft.amount + maxFee) throw new Error('Not enough TRX for amount plus network fee');
+        if (trx < amount + maxFee) throw new Error('Not enough TRX for amount plus network fee');
       } else {
         const contract = decodeTronAddress(draft.coin.contract);
-        const data = trc20TransferData(to, draft.amount);
-        const [bal, sim, energyFee] = await Promise.all([
-          tokenBalance(draft.coin.contract, draft.from),
+        const bal = await tokenBalance(draft.coin.contract, draft.from);
+        const amount = draft.max ? bal : draft.amount;
+        if (amount <= 0n) throw new Error(`No ${draft.coin.symbol} to send`);
+        const data = trc20TransferData(to, amount);
+        const [sim, energyFee] = await Promise.all([
           constantCall(draft.from, draft.coin.contract, 'transfer(address,uint256)', toHex(data.slice(4))),
           chainParam('getEnergyFee', 210n),
         ]);
-        if (bal < draft.amount) throw new Error(`Not enough ${draft.coin.symbol}`);
+        if (bal < amount) throw new Error(`Not enough ${draft.coin.symbol}`);
+        if (draft.max) notes.push(`Sends your whole ${draft.coin.symbol} balance.`);
         if (sim.result && sim.result.result === false) throw new Error('Tron node rejected the simulated transfer');
         const energy = BigInt(sim.energy_used ?? 130_000);
         const estimate = energy * energyFee + 350_000n; // energy burn + bandwidth
@@ -182,4 +197,55 @@ export function tronAdapter(mode: NetworkMode): ChainAdapter {
 
 function fmtTrx(sun: bigint): string {
   return (Number(sun) / 1e6).toFixed(2);
+}
+
+// ---------- TronGrid history parsers (exported for tests) ----------
+function toBase58(addr: string | undefined): string | undefined {
+  if (!addr) return undefined;
+  if (addr.startsWith('T')) return addr;
+  try {
+    return encodeTronAddress(fromHex(addr));
+  } catch {
+    return undefined;
+  }
+}
+
+export function parseTrxHistory(r: any, me: string): HistoryItem[] {
+  const out: HistoryItem[] = [];
+  for (const t of Array.isArray(r?.data) ? r.data : []) {
+    const c = t.raw_data?.contract?.[0];
+    if (c?.type !== 'TransferContract') continue; // TRX transfers only; USDT shows in its own list
+    const v = c.parameter?.value ?? {};
+    const from = toBase58(v.owner_address);
+    const to = toBase58(v.to_address);
+    const outgoing = from === me;
+    const ok = (t.ret?.[0]?.contractRet ?? 'SUCCESS') === 'SUCCESS';
+    out.push({
+      hash: String(t.txID),
+      time: Number(t.block_timestamp ?? 0),
+      direction: outgoing && to === me ? 'self' : outgoing ? 'out' : 'in',
+      amount: BigInt(v.amount ?? 0),
+      counterparty: outgoing ? to : from,
+      fee: t.ret?.[0]?.fee !== undefined ? BigInt(t.ret[0].fee) : undefined,
+      status: ok ? 'confirmed' : 'failed',
+    });
+  }
+  return out.slice(0, 25);
+}
+
+export function parseTrc20History(r: any, me: string): HistoryItem[] {
+  return (Array.isArray(r?.data) ? r.data : [])
+    .filter((t: any) => !t.type || t.type === 'Transfer')
+    .map((t: any) => {
+      const outgoing = t.from === me;
+      return {
+        hash: String(t.transaction_id),
+        time: Number(t.block_timestamp ?? 0),
+        direction: outgoing && t.to === me ? 'self' : outgoing ? 'out' : 'in',
+        amount: BigInt(t.value ?? 0),
+        counterparty: outgoing ? t.to : t.from,
+        status: 'confirmed',
+      } satisfies HistoryItem;
+    })
+    .slice(0, 25);
 }

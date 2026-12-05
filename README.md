@@ -32,6 +32,18 @@ cached so the last known price still shows offline (marked as such). CoinGecko's
 follows the market FX rate, which can differ from local P2P rates. Prices are for display only:
 they never change what is sent. Testnet coins show no value.
 
+### Activity and Max
+
+- **Activity:** each coin screen lists recent transactions (received, sent, pending, failed) with
+  their value; tap one to open it in the explorer. Sources: mempool.space (BTC), Insight (Dash),
+  api.kaspa.org (Kaspa), Blockscout (Ethereum, Polygon, Arbitrum), TronGrid (Tron), toncenter
+  (TON). **BNB Chain** has no free history API any more, so its coins link to BscScan instead.
+- **Max:** tap **Max** (or your balance) on the send screen to send everything. Native coins take
+  the network fee out of the amount; tokens (USDT) send the whole token balance and the fee is paid
+  in the network's own coin. BTC and Dash spend every coin from every receive address into one
+  output. Max GRAM empties the TON wallet completely (you are warned, since USDT on TON then can't
+  move until you add GRAM). The confirm screen always shows the exact amount and fee.
+
 ### Constant or changing addresses?
 
 - **Account chains** (EVM, Tron, TON) have one permanent address. Every coin and token on that

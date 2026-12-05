@@ -309,3 +309,22 @@ function checkMass(mass: bigint) {
     throw new Error('Amount too small for Kaspa storage-mass rules. Send at least about 0.2 KAS.');
   }
 }
+
+/** Max: spends all coins (up to 80, largest first) into one output; the fee comes out of the amount. */
+export function buildSweep(utxos: KaspaUtxo[], toScript: string, feerate: number): BuildResult {
+  const picked = [...utxos].sort((a, b) => (b.amount > a.amount ? 1 : b.amount < a.amount ? -1 : 0)).slice(0, 80);
+  if (!picked.length) throw new Error('No KAS to send');
+  const rate = BigInt(Math.max(1, Math.ceil(feerate)));
+  const total = picked.reduce((s, u) => s + u.amount, 0n);
+  const outputs: KaspaOutput[] = [{ amount: 1n, scriptPublicKey: toScript }];
+  let fee = computeMass(picked.length, outputs) * rate;
+  let amount = total - fee;
+  if (amount <= 0n) throw new Error('Not enough KAS to cover the network fee');
+  const mass = maxBig(computeMass(picked.length, outputs), storageMass(picked.map((p) => p.amount), [amount]));
+  fee = mass * rate;
+  amount = total - fee;
+  if (amount <= 0n) throw new Error('Not enough KAS to cover the network fee');
+  checkMass(mass);
+  outputs[0].amount = amount;
+  return { tx: { inputs: picked, outputs }, fee, mass, changeDropped: 0n };
+}

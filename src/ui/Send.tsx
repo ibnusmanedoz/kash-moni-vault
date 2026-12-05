@@ -40,14 +40,21 @@ export function Send(props: {
   const [acks, setAcks] = useState<boolean[]>([]);
   const [password, setPassword] = useState('');
   const [result, setResult] = useState<string>('');
+  const [max, setMax] = useState(false);
 
   const review = async () => {
     setError(null);
     let amount: bigint;
-    try {
-      amount = parseAmount(amountText, coin.decimals);
-    } catch (e: any) {
-      return setError(e.message);
+    if (max) {
+      // Exact amount is worked out by the adapter once the fee is known.
+      if (props.balance !== null && props.balance <= 0n) return setError(`You have no ${coin.symbol} to send.`);
+      amount = props.balance ?? 1n;
+    } else {
+      try {
+        amount = parseAmount(amountText, coin.decimals);
+      } catch (e: any) {
+        return setError(e.message);
+      }
     }
     const target = to.trim();
     const check = checkSend({
@@ -62,9 +69,10 @@ export function Send(props: {
     if (check.errors.length) return setError(check.errors.join(' '));
     setStep('preparing');
     try {
-      const p = await adapter.prepare({ coin, from: props.from, sources: props.sources, to: target, amount, memo: memo || undefined, feeLevel });
-      // The preview is read from the built transaction. It must match what the user typed.
-      if (!sameAddress(p.preview.to, target) || p.preview.amount !== amount) {
+      const p = await adapter.prepare({ coin, from: props.from, sources: props.sources, to: target, amount, memo: memo || undefined, feeLevel, max });
+      // The preview is read from the built transaction. It must match what the user asked for.
+      const amountOk = max ? p.preview.amount > 0n && (props.balance === null || p.preview.amount <= props.balance) : p.preview.amount === amount;
+      if (!sameAddress(p.preview.to, target) || !amountOk) {
         throw new Error('Safety stop: the built transaction does not match your input. Nothing was sent.');
       }
       setPrepared(p);
@@ -190,10 +198,37 @@ export function Send(props: {
       <label className="field">
         <span>
           Amount ({coin.symbol})
-          {props.balance !== null && <em> Balance: {fmt(props.balance, coin.decimals, coin.decimals)}</em>}
+          {props.balance !== null && (
+            <button type="button" className="link balance-link" onClick={() => setMax(true)} title="Tap to send everything">
+              Balance: {fmt(props.balance, coin.decimals, coin.decimals)}
+            </button>
+          )}
         </span>
-        <input inputMode="decimal" value={amountText} autoComplete="off" onChange={(e) => setAmountText(e.target.value)} />
-        {typed !== null && <FiatText coin={coin} amount={typed} className="fiat-line" />}
+        <div className="amount-row">
+          {max ? (
+            <div className="max-pill">
+              All available {coin.symbol}
+              <small>{coin.contract ? 'whole token balance' : 'network fee is taken out'}</small>
+            </div>
+          ) : (
+            <input inputMode="decimal" value={amountText} autoComplete="off" onChange={(e) => setAmountText(e.target.value)} />
+          )}
+          <button
+            type="button"
+            className={`max-btn ${max ? 'on' : ''}`}
+            onClick={() => {
+              setMax(!max);
+              setError(null);
+            }}
+          >
+            {max ? 'Edit' : 'Max'}
+          </button>
+        </div>
+        {max && props.balance !== null ? (
+          <FiatText coin={coin} amount={props.balance} prefix="Up to ≈ " className="fiat-line" />
+        ) : (
+          typed !== null && <FiatText coin={coin} amount={typed} className="fiat-line" />
+        )}
       </label>
       {coin.chain === 'ton' && (
         <label className="field">
