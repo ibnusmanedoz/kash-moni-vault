@@ -39,6 +39,16 @@ export function Settings(props: { prefs: Prefs; onChange: (p: Prefs) => void; on
         ))}
       </ul>
 
+      <h2>Display currency</h2>
+      <p className="small muted">Every balance and amount also shows its value in this currency (market prices from CoinGecko).</p>
+      <div className="seg">
+        {(['usd', 'ngn'] as const).map((f) => (
+          <button key={f} className={prefs.fiat === f ? 'on' : ''} onClick={() => props.onChange({ ...prefs, fiat: f })}>
+            {f === 'usd' ? 'US Dollar ($)' : 'Naira (₦)'}
+          </button>
+        ))}
+      </div>
+
       <h2>Network</h2>
       <div className="seg">
         {(['mainnet', 'testnet'] as const).map((m) => (

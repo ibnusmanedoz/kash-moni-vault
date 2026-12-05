@@ -1,5 +1,6 @@
 // Non-secret preferences. Stored in localStorage; tampering can only change display and warnings.
 import type { NetworkMode, TonWalletVersion } from './types';
+import type { Fiat } from './prices';
 
 export interface Prefs {
   mode: NetworkMode;
@@ -10,6 +11,8 @@ export interface Prefs {
   backedUp: boolean;
   /** `${mode}:${chain}` -> current receive index on UTXO chains (BTC, Dash, Kaspa) */
   receiveIndex: Record<string, number>;
+  /** Display currency for fiat equivalents */
+  fiat: Fiat;
 }
 
 const KEY = 'kmv.prefs.v1';
@@ -22,6 +25,7 @@ export const DEFAULT_PREFS: Prefs = {
   known: {},
   backedUp: false,
   receiveIndex: {},
+  fiat: 'usd',
 };
 
 export function loadPrefs(): Prefs {
@@ -37,6 +41,7 @@ export function loadPrefs(): Prefs {
       known: typeof p.known === 'object' && p.known ? p.known : {},
       backedUp: !!p.backedUp,
       receiveIndex: cleanIndexes(p.receiveIndex),
+      fiat: p.fiat === 'ngn' ? 'ngn' : 'usd',
     };
   } catch {
     return { ...DEFAULT_PREFS };

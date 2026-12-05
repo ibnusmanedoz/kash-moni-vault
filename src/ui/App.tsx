@@ -8,6 +8,7 @@ import { Onboarding } from './Onboarding';
 import { Send } from './Send';
 import { Settings } from './Settings';
 import { CoinView, Home, addressFor, sourcesFor, useBalances } from './Wallet';
+import { PricesProvider, usePrices } from './fiat';
 
 type Phase = 'loading' | 'onboarding' | 'locked' | 'unlocked';
 type Route = { name: 'home' } | { name: 'coin'; id: string } | { name: 'send'; id: string } | { name: 'settings' };
@@ -112,6 +113,7 @@ export function App() {
     );
 
   return (
+    <PricesProvider fiat={prefs.fiat} mode={prefs.mode} setFiat={(f) => setPrefs({ ...prefs, fiat: f })}>
     <Unlocked
       prefs={prefs}
       setPrefs={setPrefs}
@@ -126,6 +128,7 @@ export function App() {
         setPhase('onboarding');
       }}
     />
+    </PricesProvider>
   );
 }
 
@@ -148,7 +151,12 @@ function Unlocked(props: {
     },
     [props.setPrefs],
   );
-  const { balances, refresh } = useBalances(prefs, addresses, onDiscovered);
+  const { balances, refresh: refreshBalances } = useBalances(prefs, addresses, onDiscovered);
+  const prices = usePrices();
+  const refresh = useCallback(() => {
+    refreshBalances();
+    prices.refresh();
+  }, [refreshBalances, prices.refresh]);
   const coin = route.name === 'coin' || route.name === 'send' ? coinsFor(prefs.mode).find((c) => c.id === route.id) : undefined;
 
   if (route.name === 'settings')

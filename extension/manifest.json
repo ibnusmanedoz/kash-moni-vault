@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "KASH MONI VAULT",
   "short_name": "KMV",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Personal non-custodial wallet: BTC, ETH, BNB, POL, Arbitrum, TRX, Gram, Kaspa, Dash and USDT on 6 networks. Send and receive only.",
   "action": {
     "default_popup": "index.html",
@@ -24,6 +24,7 @@
     "storage"
   ],
   "host_permissions": [
+    "https://api.coingecko.com/*",
     "https://api-tn10.kaspa.org/*",
     "https://api.kaspa.org/*",
     "https://api.trongrid.io/*",
@@ -43,7 +44,7 @@
     "https://toncenter.com/*"
   ],
   "content_security_policy": {
-    "extension_pages": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'; connect-src 'self' https://api-tn10.kaspa.org https://api.kaspa.org https://api.trongrid.io https://arbitrum-one-rpc.publicnode.com https://arbitrum-sepolia-rpc.publicnode.com https://bsc-rpc.publicnode.com https://bsc-testnet-rpc.publicnode.com https://ethereum-rpc.publicnode.com https://ethereum-sepolia-rpc.publicnode.com https://insight.dash.org https://mempool.space https://nile.trongrid.io https://polygon-amoy-bor-rpc.publicnode.com https://polygon-bor-rpc.publicnode.com https://testnet-insight.dash.org https://testnet.toncenter.com https://toncenter.com"
+    "extension_pages": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'; connect-src 'self' https://api.coingecko.com https://api-tn10.kaspa.org https://api.kaspa.org https://api.trongrid.io https://arbitrum-one-rpc.publicnode.com https://arbitrum-sepolia-rpc.publicnode.com https://bsc-rpc.publicnode.com https://bsc-testnet-rpc.publicnode.com https://ethereum-rpc.publicnode.com https://ethereum-sepolia-rpc.publicnode.com https://insight.dash.org https://mempool.space https://nile.trongrid.io https://polygon-amoy-bor-rpc.publicnode.com https://polygon-bor-rpc.publicnode.com https://testnet-insight.dash.org https://testnet.toncenter.com https://toncenter.com"
   },
   "minimum_chrome_version": "116"
 }

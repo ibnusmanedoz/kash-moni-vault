@@ -23,6 +23,15 @@ Send and receive only. No swaps, no dApp connections, no servers, no accounts.
 | Arbitrum One (USDT0) | 0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9 | ETH |
 | Ethereum (ERC-20) | 0xdAC17F958D2ee523a2206206994597C13D831ec7 | ETH |
 
+### Prices in USD or Naira
+
+Every balance, the portfolio total, the coin screen, the amount you type and the confirm screen
+(amount, fee, total) also show their value in **US Dollars** or **Naira**. Switch on the home
+screen or in Settings. Prices come from CoinGecko's public API, refresh every 2 minutes, and are
+cached so the last known price still shows offline (marked as such). CoinGecko's naira price
+follows the market FX rate, which can differ from local P2P rates. Prices are for display only:
+they never change what is sent. Testnet coins show no value.
+
 ### Constant or changing addresses?
 
 - **Account chains** (EVM, Tron, TON) have one permanent address. Every coin and token on that
@@ -162,6 +171,7 @@ KDF parameters.
 - Dash uses the public Insight API at insight.dash.org.
 - Kaspa: sends below about 0.2 KAS are refused (Kaspa storage-mass rule). Change under 0.2 KAS
   is added to the fee, and the confirm screen tells you when that happens.
+- CoinGecko (prices) sees only that prices were requested, not your addresses.
 - Public API providers can see which addresses you query. Endpoints are in
   `src/core/networks.ts`; if you change one, also update the CSP in `index.html` and the
   `host_permissions` + CSP in `extension/manifest.json`.

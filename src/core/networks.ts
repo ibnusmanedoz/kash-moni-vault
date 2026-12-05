@@ -1,4 +1,5 @@
 import type { ChainId, Coin, EvmChainId, NetworkMode } from './types';
+import { PRICE_API } from './prices';
 
 export interface EvmNet {
   label: string;
@@ -57,7 +58,7 @@ export function isEvm(chain: ChainId): chain is EvmChainId {
 
 /** Every https host the app contacts (used to check the CSP and manifest in tests). */
 export function allHosts(): string[] {
-  const hosts = new Set<string>();
+  const hosts = new Set<string>([new URL(PRICE_API).host]);
   for (const mode of ['mainnet', 'testnet'] as const) {
     for (const cfg of Object.values(NETWORKS[mode]) as Record<string, unknown>[]) {
       for (const key of ['rpc', 'esplora', 'insight', 'api', 'toncenter']) {

@@ -8,6 +8,7 @@ import type { Coin, Prepared, SendDraft, SourceAddress } from '../core/types';
 import { withSeed } from '../core/wallet';
 import { AddressText, ErrorBox, ExternalLink, PasswordField, Screen } from './components';
 import { fmt, parseAmount } from './format';
+import { FiatText, nativeCoinOf } from './fiat';
 
 type Step = 'form' | 'preparing' | 'confirm' | 'sending' | 'done';
 
@@ -110,6 +111,14 @@ export function Send(props: {
     );
   }
 
+  const feeCoin = nativeCoinOf(coin, prefs.mode);
+  let typed: bigint | null = null;
+  try {
+    typed = amountText.trim() ? parseAmount(amountText, coin.decimals) : null;
+  } catch {
+    typed = null;
+  }
+
   if ((step === 'confirm' || step === 'sending') && prepared) {
     const p = prepared.preview;
     const allAcked = acks.every(Boolean);
@@ -125,16 +134,19 @@ export function Send(props: {
           <dt>Amount</dt>
           <dd className="big">
             {fmt(p.amount, p.amountDecimals, p.amountDecimals)} {p.amountSymbol}
+            <FiatText coin={coin} amount={p.amount} className="fiat-line" />
           </dd>
           <dt>Network fee (max)</dt>
           <dd>
             {fmt(p.fee, p.feeDecimals, p.feeDecimals)} {p.feeSymbol}
+            {feeCoin && <FiatText coin={feeCoin} amount={p.fee} className="fiat-line" />}
           </dd>
           {p.amountSymbol === p.feeSymbol && (
             <>
               <dt>Total (max)</dt>
               <dd>
                 {fmt(p.amount + p.fee, p.amountDecimals, p.amountDecimals)} {p.amountSymbol}
+                <FiatText coin={coin} amount={p.amount + p.fee} className="fiat-line" />
               </dd>
             </>
           )}
@@ -181,6 +193,7 @@ export function Send(props: {
           {props.balance !== null && <em> Balance: {fmt(props.balance, coin.decimals, coin.decimals)}</em>}
         </span>
         <input inputMode="decimal" value={amountText} autoComplete="off" onChange={(e) => setAmountText(e.target.value)} />
+        {typed !== null && <FiatText coin={coin} amount={typed} className="fiat-line" />}
       </label>
       {coin.chain === 'ton' && (
         <label className="field">

@@ -7,6 +7,7 @@ import { getAdapter } from '../chains';
 import type { AddressBook } from '../platform';
 import { AddressText, ExternalLink, Qr, Screen, copyWithAutoClear } from './components';
 import { fmt } from './format';
+import { FiatSwitch, FiatText, UnitPrice, formatFiat, useFiatValue, usePrices } from './fiat';
 
 export type BalanceState = Record<string, { value?: bigint; error?: string; loading?: boolean }>;
 
@@ -102,6 +103,18 @@ export function Home(props: {
   onLock: () => void;
 }) {
   const coins = visibleCoins(props.prefs);
+  const value = useFiatValue();
+  const { fiat, state } = usePrices();
+  let total = 0n;
+  let priced = 0;
+  for (const c of coins) {
+    const b = props.balances[c.id]?.value;
+    const v = b !== undefined ? value(c, b) : undefined;
+    if (v !== undefined) {
+      total += v;
+      priced++;
+    }
+  }
   return (
     <Screen
       title="KASH MONI VAULT"
@@ -119,7 +132,16 @@ export function Home(props: {
         </>
       }
     >
-      {props.prefs.mode === 'testnet' && <div className="testnet">TESTNET MODE: coins here have no value</div>}
+      {props.prefs.mode === 'testnet' ? (
+        <div className="testnet">TESTNET MODE: coins here have no value</div>
+      ) : (
+        <div className="total-card">
+          <span className="muted small">Total balance</span>
+          <span className="total">{priced ? formatFiat(total, fiat) : state ? '...' : 'Prices unavailable'}</span>
+          <FiatSwitch />
+          {state?.stale && <span className="small muted">Showing last known prices</span>}
+        </div>
+      )}
       <ul className="coins">
         {coins.map((c) => {
           const b = props.balances[c.id];
@@ -135,8 +157,10 @@ export function Home(props: {
                   <small>{net(props.prefs.mode, c.chain).label}</small>
                 </span>
                 <span className="coin-bal">
-                  {b?.value !== undefined ? fmt(b.value, c.decimals) : b?.loading ? '...' : '-'}
-                  <small>{b?.error ? 'error' : c.symbol}</small>
+                  <span>
+                    {b?.value !== undefined ? fmt(b.value, c.decimals) : b?.loading ? '...' : '-'} <em>{c.symbol}</em>
+                  </span>
+                  <small>{b?.error ? 'error' : b?.value !== undefined ? <FiatText coin={c} amount={b.value} prefix="" className="" /> : ''}</small>
                 </span>
               </button>
             </li>
@@ -168,6 +192,10 @@ export function CoinView(props: {
     <Screen title={coin.contract ? `USDT · ${network}` : coin.name} onBack={props.onBack}>
       <div className="balance-big">
         {props.balance?.value !== undefined ? fmt(props.balance.value, coin.decimals) : '-'} <span>{coin.symbol}</span>
+      </div>
+      <div className="center fiat-block">
+        {props.balance?.value !== undefined && <FiatText coin={coin} amount={props.balance.value} className="fiat-big" />}
+        <UnitPrice coin={coin} />
       </div>
       {props.balance?.error && <div className="error small">Balance unavailable: {props.balance.error}</div>}
       <div className="network-banner center">
