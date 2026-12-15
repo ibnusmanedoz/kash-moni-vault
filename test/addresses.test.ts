@@ -2,11 +2,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { mnemonicToSeed } from '../src/core/keys';
 import { createVault } from '../src/core/vault';
 import { getAdapter } from '../src/chains';
-import { LOOKAHEAD, MAX_RECEIVE_INDEX, addToBook, addressKey, deriveAllAddresses, deriveReceiveRange, moreReceiveAddresses } from '../src/core/wallet';
-import { loadPrefs } from '../src/core/prefs';
+import { LOOKAHEAD, MAX_RECEIVE_INDEX, addToBook, addressKey, deriveAllAddresses, deriveReceiveRange, moreReceiveAddresses, unlock } from '../src/core/wallet';
+import { LOCK_AFTER_OPTIONS, loadPrefs } from '../src/core/prefs';
 import { TEST_MNEMONIC } from './fixtures';
 
-const store = vi.hoisted(() => ({ vault: null as string | null, session: null as { until: number; addresses: Record<string, string> } | null }));
+const store = vi.hoisted(() => ({ vault: null as string | null, session: null as { until: number; addresses: Record<string, string>; v?: number } | null }));
 
 vi.mock('../src/platform', () => ({
   SESSION_MINUTES: 5,
@@ -133,6 +133,51 @@ describe('receive index in prefs', () => {
     // A fresh install migrates to "no old addresses".
     kv.delete('kmv.prefs.v1');
     expect(loadPrefs().tonLegacy).toBe(0);
+  });
+});
+
+describe('auto-lock time (how long the login lasts)', () => {
+  const stubPrefs = (saved?: unknown) => {
+    const kv = new Map<string, string>();
+    (globalThis as any).localStorage = {
+      getItem: (k: string) => kv.get(k) ?? null,
+      setItem: (k: string, v: string) => void kv.set(k, v),
+      removeItem: (k: string) => void kv.delete(k),
+    };
+    if (saved !== undefined) kv.set('kmv.prefs.v1', JSON.stringify(saved));
+  };
+
+  it('defaults to the platform session length when the user never picked one', () => {
+    stubPrefs();
+    expect(loadPrefs().lockAfter).toBe(5);
+  });
+
+  it('keeps one of the offered durations', () => {
+    for (const m of LOCK_AFTER_OPTIONS) {
+      stubPrefs({ fiat: 'ngn', lockAfter: m });
+      const p = loadPrefs();
+      expect(p.lockAfter).toBe(m);
+      expect(p.fiat).toBe('ngn'); // the rest of the prefs file is untouched
+    }
+  });
+
+  it('falls back to the default when the saved duration is not one of the offered ones', () => {
+    for (const bad of [0, -30, 1, 7, 99999, '60', null, 60.5]) {
+      stubPrefs({ lockAfter: bad });
+      expect(loadPrefs().lockAfter).toBe(5);
+    }
+  });
+
+  it('unlocking stamps the session with the chosen duration, so a reload in that window stays logged in', async () => {
+    stubPrefs({ lockAfter: 240 });
+    const { vault } = await createVault(TEST_MNEMONIC, PASSWORD, WEAK_KDF);
+    store.vault = JSON.stringify(vault);
+    store.session = null;
+    const before = Date.now();
+    await unlock(PASSWORD, {});
+    const left = store.session!.until - before;
+    expect(left).toBeGreaterThanOrEqual(240 * 60_000 - 1000);
+    expect(left).toBeLessThanOrEqual(240 * 60_000 + 30_000);
   });
 });
 

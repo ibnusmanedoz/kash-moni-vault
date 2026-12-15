@@ -3,7 +3,8 @@ import { mnemonicToSeed } from './keys';
 import { fromBase64, toBase64, wipe } from './bytes';
 import { createVault, decryptWithKey, parseVault, unlockVault } from './vault';
 import { getAdapter, ALL_CHAINS } from '../chains';
-import { platform, SESSION_MINUTES, type AddressBook, type BiometricInfo } from '../platform';
+import { platform, type AddressBook, type BiometricInfo } from '../platform';
+import { loadPrefs } from './prefs';
 import type { ChainId, NetworkMode, TonWalletVersion } from './types';
 
 /** Addresses derived beyond the current receive index, so "New address" works without the password. */
@@ -85,8 +86,13 @@ export function deriveAllAddresses(
  */
 export const BOOK_VERSION = 2;
 
+/**
+ * The session lives as long as the idle auto-lock the user chose in Settings (platform default when unset).
+ * Only public addresses go in; the seed never does.
+ */
 async function startSession(addresses: AddressBook) {
-  await platform.saveSession({ until: Date.now() + SESSION_MINUTES * 60_000, v: BOOK_VERSION, addresses });
+  const minutes = loadPrefs().lockAfter;
+  await platform.saveSession({ until: Date.now() + minutes * 60_000, v: BOOK_VERSION, addresses });
 }
 
 function checkRange(fromIndex: number, count: number) {

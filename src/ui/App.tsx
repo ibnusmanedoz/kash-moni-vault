@@ -13,7 +13,7 @@ import {
   unlock,
   unlockWithFingerprint,
 } from '../core/wallet';
-import { platform, SESSION_MINUTES, type AddressBook, type BiometricInfo } from '../platform';
+import { platform, type AddressBook, type BiometricInfo } from '../platform';
 import { ErrorBox, Logo, PasswordField, Screen } from './components';
 import { Onboarding } from './Onboarding';
 import { Send } from './Send';
@@ -30,6 +30,7 @@ export function App() {
   const [prefs, setPrefsState] = useState<Prefs>(loadPrefs);
   const [route, setRoute] = useState<Route>({ name: 'home' });
   const [fatal, setFatal] = useState<string | null>(null);
+  const [inTab, setInTab] = useState(false); // extension: running as a full tab, so "open in tab" is done
   const lastActive = useRef(Date.now());
 
   const setPrefs = useCallback((p: Prefs) => {
@@ -58,13 +59,16 @@ export function App() {
         setPhase('locked');
       }
     })().catch((e) => setFatal(String(e?.message ?? e)));
+    platform.isTab?.().then(setInTab, () => {});
     platform.onShouldLock(() => void doLock());
     platform.onBack(() => setRoute((r) => (r.name === 'home' ? r : { name: 'home' })));
   }, [doLock]);
 
-  // Idle auto-lock and session extension on activity.
+  // Idle auto-lock (the duration picked in Settings) and session extension on activity.
   useEffect(() => {
     if (phase !== 'unlocked') return;
+    // A new auto-lock duration applies to the session that is already unlocked, without waiting for activity.
+    void extendSession(addresses);
     let lastExtend = Date.now();
     const onActivity = () => {
       lastActive.current = Date.now();
@@ -74,7 +78,7 @@ export function App() {
       }
     };
     const timer = setInterval(() => {
-      if (Date.now() - lastActive.current > SESSION_MINUTES * 60_000) void doLock();
+      if (Date.now() - lastActive.current > prefs.lockAfter * 60_000) void doLock();
     }, 10_000);
     window.addEventListener('pointerdown', onActivity);
     window.addEventListener('keydown', onActivity);
@@ -83,7 +87,7 @@ export function App() {
       window.removeEventListener('pointerdown', onActivity);
       window.removeEventListener('keydown', onActivity);
     };
-  }, [phase, addresses, doLock]);
+  }, [phase, addresses, doLock, prefs.lockAfter]);
 
   if (fatal)
     return (
@@ -138,6 +142,7 @@ export function App() {
       route={route}
       setRoute={setRoute}
       onLock={doLock}
+      onOpenTab={platform.openInTab && !inTab ? () => void platform.openInTab!() : undefined}
       onReset={() => {
         clearPrefs();
         setPrefsState(loadPrefs());
@@ -157,6 +162,7 @@ function Unlocked(props: {
   route: Route;
   setRoute: (r: Route) => void;
   onLock: () => void;
+  onOpenTab?: () => void;
   onReset: () => void;
 }) {
   const { prefs, addresses, route, setRoute } = props;
@@ -238,6 +244,7 @@ function Unlocked(props: {
       onOpen={(id) => setRoute({ name: 'coin', id })}
       onSettings={() => setRoute({ name: 'settings' })}
       onLock={props.onLock}
+      onOpenTab={props.onOpenTab}
     />
   );
 }

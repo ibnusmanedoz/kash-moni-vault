@@ -176,7 +176,10 @@ Pin it from the puzzle icon. To update, replace the folder contents and click th
   address warning, address-poisoning detection, EVM same-address-many-networks reminder,
   TON memo prompt, balance + fee check. The confirm screen is read back from the built
   transaction; if it does not match what you typed, nothing is sent.
-- Auto-lock after 5 minutes idle (and on Android after 2 minutes in the background).
+- Auto-lock after 5, 15, 30, 60, 240 or 480 minutes idle (30 by default; pick one in Settings), and on
+  Android after 2 minutes in the background.
+- Extension: the ⧉ button on the home screen opens the wallet in a full browser tab, so it stays open
+  when the popup would close. The popup and the tab share one login and lock together.
 - Every dependency is pinned to an exact version. CI fails on `console.*` in key code,
   `eval`, remote scripts, or unpinned packages.
 

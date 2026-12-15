@@ -44,6 +44,10 @@ export interface Platform {
   /** Called when the app goes to background for long enough that it should lock. */
   onShouldLock(cb: () => void): void;
   onBack(cb: () => void): void;
+  /** Extension only: true when the wallet is running as a normal browser tab, not the toolbar popup. */
+  isTab?(): Promise<boolean>;
+  /** Extension only: open the wallet in a full browser tab so it stays open when the popup would close. */
+  openInTab?(): Promise<void>;
 }
 
 // ---------- Chrome extension ----------
@@ -75,10 +79,24 @@ const extension: Platform = {
   async clearSession() {
     await chrome.storage.session.remove('session');
   },
-  onShouldLock() {
-    /* popup closes on blur; session expiry handles locking */
+  onShouldLock(cb) {
+    /* The popup closes on blur; session expiry handles locking. The popup and a wallet tab share
+       storage.session, so when one of them locks (the session key is removed) the other locks too. */
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area === 'session' && 'session' in changes && changes.session.newValue === undefined) cb();
+    });
   },
   onBack() {},
+  async isTab() {
+    // getCurrent() is the wallet's own tab, or nothing when running in the toolbar popup.
+    return !!(await chrome.tabs.getCurrent());
+  },
+  async openInTab() {
+    if (await chrome.tabs.getCurrent()) return;
+    const url = chrome.runtime.getURL('index.html');
+    await chrome.tabs.create({ url });
+    window.close(); // the popup's job is done
+  },
 };
 
 // ---------- Android (Capacitor) ----------
@@ -166,7 +184,18 @@ const android: Platform = {
 };
 
 // ---------- Browser dev server only (npm run dev). Not shipped in builds. ----------
-let devSession: SessionData | null = null;
+// Held in sessionStorage so a page reload keeps the unlocked session; it is public addresses only,
+// lives per tab, and still expires at `until`.
+const DEV_SESSION_KEY = 'kmv.dev.session';
+function readDevSession(): SessionData | null {
+  try {
+    const raw = sessionStorage.getItem(DEV_SESSION_KEY);
+    return raw ? (JSON.parse(raw) as SessionData) : null;
+  } catch {
+    return null;
+  }
+}
+let devSession: SessionData | null = readDevSession();
 const webDev: Platform = {
   name: 'web-dev',
   async loadVault() {
@@ -179,14 +208,25 @@ const webDev: Platform = {
     localStorage.removeItem('kmv.dev.vault');
   },
   async loadSession() {
-    if (devSession && devSession.until < Date.now()) devSession = null;
+    if (!devSession) devSession = readDevSession();
+    if (devSession && devSession.until < Date.now()) await webDev.clearSession();
     return devSession;
   },
   async saveSession(s) {
     devSession = s;
+    try {
+      sessionStorage.setItem(DEV_SESSION_KEY, JSON.stringify(s));
+    } catch {
+      /* ignore: storage full or disabled */
+    }
   },
   async clearSession() {
     devSession = null;
+    try {
+      sessionStorage.removeItem(DEV_SESSION_KEY);
+    } catch {
+      /* ignore */
+    }
   },
   onShouldLock() {},
   onBack() {},
@@ -195,4 +235,7 @@ const webDev: Platform = {
 export const platform: Platform =
   __PLATFORM__ === 'extension' ? extension : __PLATFORM__ === 'android' ? android : webDev;
 
-export const SESSION_MINUTES = 5;
+// Default idle auto-lock, also the lifetime of an unlocked session. The user can pick a longer
+// (or shorter) one in Settings; this is what applies until they do (and the value prefs falls back to).
+// Browser dev server only: KMV_SESSION_MINUTES overrides it for long local testing.
+export const SESSION_MINUTES = __PLATFORM__ === 'web-dev' ? __DEV_SESSION_MINUTES__ : 30;

@@ -1,6 +1,6 @@
 {
   "name": "kash-moni-vault",
-  "version": "0.7.3",
+  "version": "0.7.4",
   "description": "KASH MONI VAULT: personal non-custodial multi-chain wallet (Android + Chrome extension)",
   "scripts": {
     "dev": "vite",

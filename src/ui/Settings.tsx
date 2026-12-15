@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { coinsFor } from '../core/networks';
-import type { Prefs } from '../core/prefs';
+import { LOCK_AFTER_OPTIONS, lockAfterLabel, type Prefs } from '../core/prefs';
 import { changePassword, disableFingerprint, enableFingerprint, fingerprintStatus, revealMnemonic, resetWallet } from '../core/wallet';
 import type { BiometricInfo } from '../platform';
 import { checkPasswordStrength } from '../core/vault';
@@ -78,6 +78,20 @@ export function Settings(props: { prefs: Prefs; onChange: (p: Prefs) => void; on
         ))}
       </div>
 
+      <h2>Auto-lock after inactivity</h2>
+      <p className="small muted">The wallet locks itself after this long with no taps or typing. Sending still asks for your password (or fingerprint on the phone).</p>
+      <select
+        aria-label="Auto-lock after inactivity"
+        value={prefs.lockAfter}
+        onChange={(e) => props.onChange({ ...prefs, lockAfter: Number(e.target.value) })}
+      >
+        {LOCK_AFTER_OPTIONS.map((m) => (
+          <option key={m} value={m}>
+            {lockAfterLabel(m)}
+          </option>
+        ))}
+      </select>
+
       <Fingerprint />
 
       <h2>Security</h2>
@@ -90,7 +104,7 @@ export function Settings(props: { prefs: Prefs; onChange: (p: Prefs) => void; on
       <button className="secondary danger-text" onClick={() => setPanel('reset')}>
         Remove wallet from this device
       </button>
-      <p className="small muted center">KASH MONI VAULT v{__APP_VERSION__} · auto-locks after 5 minutes idle</p>
+      <p className="small muted center">KASH MONI VAULT v{__APP_VERSION__} · auto-locks after {lockAfterLabel(prefs.lockAfter)} idle</p>
     </Screen>
   );
 }

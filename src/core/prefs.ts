@@ -1,6 +1,10 @@
 // Non-secret preferences. Stored in localStorage; tampering can only change display and warnings.
+import { SESSION_MINUTES } from '../platform';
 import type { NetworkMode, TonWalletVersion } from './types';
 import type { Fiat } from './prices';
+
+/** Idle auto-lock durations offered in Settings, in minutes. */
+export const LOCK_AFTER_OPTIONS = [5, 15, 30, 60, 240, 480] as const;
 
 export interface Prefs {
   mode: NetworkMode;
@@ -18,6 +22,11 @@ export interface Prefs {
   tonLegacy: number;
   /** Display currency for fiat equivalents */
   fiat: Fiat;
+  /**
+   * Minutes without a tap or key press before the wallet locks itself (one of LOCK_AFTER_OPTIONS).
+   * Also the lifetime of the unlocked session, so a reload in that window stays unlocked.
+   */
+  lockAfter: number;
 }
 
 const KEY = 'kmv.prefs.v1';
@@ -32,6 +41,7 @@ export const DEFAULT_PREFS: Prefs = {
   receiveIndex: {},
   tonLegacy: 0,
   fiat: 'usd',
+  lockAfter: SESSION_MINUTES,
 };
 
 export function loadPrefs(): Prefs {
@@ -59,6 +69,7 @@ export function loadPrefs(): Prefs {
       receiveIndex,
       tonLegacy,
       fiat: p.fiat === 'ngn' ? 'ngn' : 'usd',
+      lockAfter: cleanLockAfter(p.lockAfter),
     };
   } catch {
     return { ...DEFAULT_PREFS };
@@ -71,6 +82,11 @@ const MAX_INDEX = 9999;
 /** Same ceiling as MAX_TON_LEGACY in core/wallet: legacy addresses are only ever scanned. */
 const MAX_LEGACY = 50;
 
+/** Only durations from the offered list are accepted; anything else falls back to the platform default. */
+function cleanLockAfter(v: unknown): number {
+  return LOCK_AFTER_OPTIONS.includes(v as (typeof LOCK_AFTER_OPTIONS)[number]) ? (v as number) : SESSION_MINUTES;
+}
+
 function cleanLegacy(v: unknown): number {
   return Number.isInteger(v) && (v as number) >= 0 ? Math.min(v as number, MAX_LEGACY) : 0;
 }
@@ -81,6 +97,12 @@ function cleanIndexes(v: unknown): Record<string, number> {
     for (const [k, n] of Object.entries(v)) if (Number.isInteger(n) && (n as number) >= 0) out[k] = Math.min(n as number, MAX_INDEX);
   }
   return out;
+}
+
+/** Short label for a lockAfter value, e.g. 240 -> "4 hours". */
+export function lockAfterLabel(minutes: number): string {
+  if (minutes < 60) return `${minutes} minutes`;
+  return minutes === 60 ? '1 hour' : `${minutes / 60} hours`;
 }
 
 export function savePrefs(p: Prefs): void {

@@ -137,6 +137,8 @@ export function Home(props: {
   onOpen: (coinId: string) => void;
   onSettings: () => void;
   onLock: () => void;
+  /** Extension popup only: open the wallet in a full browser tab so it stays open. */
+  onOpenTab?: () => void;
 }) {
   const value = useFiatValue();
   const { fiat, state } = usePrices();
@@ -156,6 +158,11 @@ export function Home(props: {
       title="KASH MONI VAULT"
       right={
         <>
+          {props.onOpenTab && (
+            <button className="icon" onClick={props.onOpenTab} aria-label="Open in full tab" title="Open in a full tab">
+              ⧉
+            </button>
+          )}
           <button className="icon" onClick={props.onRefresh} aria-label="Refresh">
             ↻
           </button>
