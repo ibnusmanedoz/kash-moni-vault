@@ -83,6 +83,8 @@ export interface ChainAdapter {
   deriveLegacyAddresses?(seed: Uint8Array, subwallets: number[]): string[];
   validateAddress(address: string): boolean;
   getBalance(coin: Coin, address: string): Promise<bigint>;
+  /** Balances of several of our addresses, same order. Adapters with a batch endpoint use it to save requests. */
+  getBalances?(coin: Coin, addresses: string[]): Promise<bigint[]>;
   /** UTXO chains: has this address ever received anything? (used to discover addresses after a restore) */
   hasHistory?(address: string): Promise<boolean>;
   /** How many addresses past the current one to check after a restore (default 3). */

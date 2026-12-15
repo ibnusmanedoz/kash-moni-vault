@@ -20,7 +20,7 @@ const JETTON_TRANSFER_OP = 0x0f8a7ea5;
  * toncenter allows about 1 request per second without an API key and answers 429 beyond that.
  * Every TON request goes through this queue: one at a time, spaced out, retried on 429 only.
  */
-export function createTonQueue(spacingMs = 1100, retries = 4, sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))) {
+export function createTonQueue(spacingMs = 1300, retries = 4, sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))) {
   let tail: Promise<unknown> = Promise.resolve();
   let last = 0;
   const is429 = (e: any) => e?.response?.status === 429 || e?.status === 429 || /\b429\b/.test(String(e?.message ?? ''));
@@ -210,6 +210,53 @@ export function tonAdapter(mode: NetworkMode, version: TonWalletVersion): ChainA
   const client = new TonClient({ endpoint: cfg.toncenter, timeout: 15000 });
   const call = queueFor(cfg.toncenter);
   const fmtOpts = { bounceable: false, urlSafe: true, testOnly: mode === 'testnet' };
+  const v3 = cfg.toncenter.replace('/api/v2/jsonRPC', '/api/v3');
+
+  /** How toncenter v3 names an address in its answers (workchain:HEX). */
+  const rawKey = (a: string) => Address.parse(a).toRawString().toUpperCase();
+
+  /**
+   * GRAM of many addresses in one v3 request. toncenter lists only accounts that exist, so a
+   * missing one holds nothing. undefined when v3 does not answer properly - the caller then
+   * falls back to the older one-request-per-address call, slower but always right.
+   */
+  async function gramBalances(addresses: string[]): Promise<bigint[] | undefined> {
+    try {
+      const q = addresses.map((a) => `address=${encodeURIComponent(a)}`).join('&');
+      const r = await call(() =>
+        getJson<{ accounts?: { address: string; balance: string }[] }>(`${v3}/accountStates?${q}&include_boc=false`),
+      );
+      if (!Array.isArray(r?.accounts)) return undefined;
+      const by = new Map(r.accounts.map((a) => [String(a.address).toUpperCase(), BigInt(a.balance)]));
+      return addresses.map((a) => by.get(rawKey(a)) ?? 0n);
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * Jetton balances of many owners in one v3 request (toncenter's jetton index). undefined when
+   * it fails or does not answer, so the caller can ask the contracts instead.
+   */
+  async function jettonBalances(master: string, owners: string[]): Promise<bigint[] | undefined> {
+    try {
+      const q = owners.map((a) => `owner_address=${encodeURIComponent(a)}`).join('&');
+      const r = await call(() =>
+        getJson<{ jetton_wallets?: { owner: string; balance: string }[] }>(
+          `${v3}/jetton/wallets?jetton_address=${encodeURIComponent(master)}&${q}&limit=${Math.min(100, owners.length)}`,
+        ),
+      );
+      if (!Array.isArray(r?.jetton_wallets)) return undefined;
+      const by = new Map<string, bigint>();
+      for (const w of r.jetton_wallets) {
+        const k = String(w.owner).toUpperCase();
+        by.set(k, (by.get(k) ?? 0n) + BigInt(w.balance));
+      }
+      return owners.map((a) => by.get(rawKey(a)) ?? 0n);
+    } catch {
+      return undefined;
+    }
+  }
 
   /** Our jetton wallet for a jetton master. Asked from the master contract (TEP-74 get_wallet_address). */
   async function jettonWalletOf(master: string, owner: string): Promise<Address> {
@@ -296,6 +343,15 @@ export function tonAdapter(mode: NetworkMode, version: TonWalletVersion): ChainA
     async getBalance(coin, address) {
       return coin.contract ? jettonBalance(coin.contract, address) : gramBalance(address);
     },
+    // One request for all our TON addresses instead of 1 (GRAM) or 3 (USDT) per address.
+    async getBalances(coin, addresses) {
+      if (!addresses.length) return [];
+      const batch = coin.contract ? await jettonBalances(coin.contract, addresses) : await gramBalances(addresses);
+      if (batch) return batch;
+      const out: bigint[] = [];
+      for (const a of addresses) out.push(coin.contract ? await jettonBalance(coin.contract, a) : await gramBalance(a));
+      return out;
+    },
     async prepare(draft: SendDraft): Promise<Prepared> {
       const parsed = Address.parseFriendly(draft.to);
       const memo = draft.memo?.trim() || undefined;
@@ -313,12 +369,35 @@ export function tonAdapter(mode: NetworkMode, version: TonWalletVersion): ChainA
 
       if (draft.coin.contract) {
         // Each of our addresses has its own USDT wallet, so the tokens can only leave the address that holds them.
-        const held: { src: SourceAddress; jw: Address; bal: bigint }[] = [];
-        for (const s of sources) {
-          const jw = await jettonWalletOf(draft.coin.contract, s.address);
-          const bal = await jettonBalanceAt(jw);
-          if (bal > 0n) held.push({ src: s, jw, bal });
+        const master = draft.coin.contract;
+        // Slow but always right: ask every one of our token wallets on the chain itself.
+        const scanChain = async (): Promise<{ src: SourceAddress; jw: Address; bal: bigint }[]> => {
+          const out: { src: SourceAddress; jw: Address; bal: bigint }[] = [];
+          for (const s of sources) {
+            const jw = await jettonWalletOf(master, s.address);
+            const bal = await jettonBalanceAt(jw);
+            if (bal > 0n) out.push({ src: s, jw, bal });
+          }
+          return out;
+        };
+        // Fast path: toncenter's index answers for all our addresses in one request. The token
+        // wallet we send from is still asked on the chain, because the index can briefly lag.
+        const batch = await jettonBalances(master, sources.map((s) => s.address));
+        let held: { src: SourceAddress; jw: Address; bal: bigint }[] = [];
+        if (batch) {
+          const pre = pickJettonSource(
+            sources.map((src, i) => ({ src, bal: batch[i] })).filter((h) => h.bal > 0n),
+            draft.amount,
+            !!draft.max,
+          );
+          if (pre) {
+            const jw = await jettonWalletOf(master, pre.src.address);
+            const bal = await jettonBalanceAt(jw);
+            const ok = draft.max ? bal > 0n : bal >= draft.amount;
+            if (ok) held = [{ src: pre.src, jw, bal }];
+          }
         }
+        if (!held.length) held = await scanChain();
         if (!held.length) throw new Error(`No ${draft.coin.symbol} to send`);
         const biggest = held.reduce((a, b) => (b.bal > a.bal ? b : a));
         const pick = pickJettonSource(held, draft.amount, !!draft.max);
@@ -364,8 +443,20 @@ export function tonAdapter(mode: NetworkMode, version: TonWalletVersion): ChainA
         };
       }
 
-      const held: { src: SourceAddress; bal: bigint }[] = [];
-      for (const s of sources) held.push({ src: s, bal: await gramBalance(s.address) });
+      // One request for all our addresses (toncenter's index), and when that says there is not
+      // enough, the wallets themselves are asked before saying no - the index can lag behind a
+      // fresh deposit.
+      let held: { src: SourceAddress; bal: bigint }[] = [];
+      const enough = (h: { src: SourceAddress; bal: bigint }[]) =>
+        h.reduce((a, b) => a + b.bal, 0n) > 0n &&
+        (!!draft.max || pickGramSource(h, draft.amount, false, TON_FEE_RESERVE).bal >= draft.amount + TON_FEE_RESERVE);
+      const batchBal = sources.length > 1 ? await gramBalances(sources.map((s) => s.address)) : undefined;
+      if (batchBal) held = sources.map((src, i) => ({ src, bal: batchBal[i] }));
+      if (!batchBal || !enough(held)) {
+        const exact: { src: SourceAddress; bal: bigint }[] = [];
+        for (const s of sources) exact.push({ src: s, bal: await gramBalance(s.address) });
+        held = exact;
+      }
       const total = held.reduce((a, b) => a + b.bal, 0n);
       if (total <= 0n) throw new Error('No GRAM to send');
       const pick = pickGramSource(held, draft.amount, !!draft.max, TON_FEE_RESERVE);

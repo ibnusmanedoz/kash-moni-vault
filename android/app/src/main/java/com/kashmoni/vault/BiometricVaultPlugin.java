@@ -11,6 +11,8 @@ package com.kashmoni.vault;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 import android.util.Base64;
@@ -27,6 +29,7 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
@@ -46,6 +49,14 @@ public class BiometricVaultPlugin extends Plugin {
     private interface Authed {
         void use(Cipher cipher) throws Exception;
     }
+
+    /** Builds a fresh, ready-to-use Cipher for one prompt attempt. */
+    private interface CipherMaker {
+        Cipher make() throws Exception;
+    }
+
+    /** True while a prompt is on screen: two overlapping BiometricPrompts cancel each other. */
+    private volatile boolean prompting = false;
 
     private SharedPreferences prefs() {
         return getContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
@@ -99,53 +110,86 @@ public class BiometricVaultPlugin extends Plugin {
         }
     }
 
-    private void prompt(Cipher cipher, String subtitle, PluginCall call, final Authed onAuthed) {
-        try {
-            BiometricPrompt prompt = new BiometricPrompt(
-                    getActivity(),
-                    ContextCompat.getMainExecutor(getContext()),
-                    new BiometricPrompt.AuthenticationCallback() {
-                        @Override
-                        public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult result) {
-                            try {
-                                BiometricPrompt.CryptoObject co = result.getCryptoObject();
-                                Cipher authed = co == null ? null : co.getCipher();
-                                if (authed == null) {
+    private void prompt(final CipherMaker maker, final String subtitle, PluginCall call, final Authed onAuthed) {
+        if (prompting) {
+            // A second tap (or a second screen asking at once) while a prompt is already up would
+            // cancel the first one; refuse this call and let the visible prompt finish.
+            call.reject("Canceled", "CANCELED");
+            return;
+        }
+        prompting = true;
+        showPrompt(maker, subtitle, call, onAuthed, 0, new AtomicBoolean(false));
+    }
+
+    private void showPrompt(final CipherMaker maker, final String subtitle, final PluginCall call,
+                            final Authed onAuthed, final int attempt, final AtomicBoolean done) {
+        // BiometricPrompt is a fragment dialog: it has to be built and started on the main thread.
+        // Capacitor delivers plugin calls on a background handler thread, so hop to the UI thread.
+        getBridge().executeOnMainThread(() -> {
+            try {
+                Cipher cipher = maker.make();
+                BiometricPrompt prompt = new BiometricPrompt(
+                        getActivity(),
+                        ContextCompat.getMainExecutor(getContext()),
+                        new BiometricPrompt.AuthenticationCallback() {
+                            @Override
+                            public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult result) {
+                                if (done.getAndSet(true)) return;
+                                prompting = false;
+                                try {
+                                    BiometricPrompt.CryptoObject co = result.getCryptoObject();
+                                    Cipher authed = co == null ? null : co.getCipher();
+                                    if (authed == null) {
+                                        call.reject("Fingerprint authentication failed", "BIOMETRIC_ERROR");
+                                        return;
+                                    }
+                                    onAuthed.use(authed);
+                                } catch (Exception e) {
                                     call.reject("Fingerprint authentication failed", "BIOMETRIC_ERROR");
+                                }
+                            }
+
+                            @Override
+                            public void onAuthenticationError(int code, CharSequence message) {
+                                if (done.get()) return;
+                                if (code == BiometricPrompt.ERROR_CANCELED && attempt < 2) {
+                                    // Canceled by the system, not by the user: normal while the app is
+                                    // still coming back to the screen (resuming from the background).
+                                    // Ask again quietly after a moment so one tap is enough.
+                                    new Handler(Looper.getMainLooper()).postDelayed(
+                                            () -> showPrompt(maker, subtitle, call, onAuthed, attempt + 1, done), 450);
                                     return;
                                 }
-                                onAuthed.use(authed);
-                            } catch (Exception e) {
-                                call.reject("Fingerprint authentication failed", "BIOMETRIC_ERROR");
+                                done.set(true);
+                                prompting = false;
+                                if (code == BiometricPrompt.ERROR_NEGATIVE_BUTTON
+                                        || code == BiometricPrompt.ERROR_USER_CANCELED
+                                        || code == BiometricPrompt.ERROR_CANCELED) {
+                                    call.reject("Canceled", "CANCELED");
+                                } else if (code == BiometricPrompt.ERROR_NO_BIOMETRICS) {
+                                    // Fingerprints were removed from the phone: the wrapped key is useless now.
+                                    forget();
+                                    call.reject("No fingerprint is set up on this phone", "NOT_ENROLLED");
+                                } else {
+                                    call.reject("Fingerprint authentication failed", "BIOMETRIC_ERROR");
+                                }
                             }
-                        }
-
-                        @Override
-                        public void onAuthenticationError(int code, CharSequence message) {
-                            if (code == BiometricPrompt.ERROR_NEGATIVE_BUTTON
-                                    || code == BiometricPrompt.ERROR_USER_CANCELED
-                                    || code == BiometricPrompt.ERROR_CANCELED) {
-                                call.reject("Canceled", "CANCELED");
-                            } else if (code == BiometricPrompt.ERROR_NO_BIOMETRICS) {
-                                // Fingerprints were removed from the phone: the wrapped key is useless now.
-                                forget();
-                                call.reject("No fingerprint is set up on this phone", "NOT_ENROLLED");
-                            } else {
-                                call.reject("Fingerprint authentication failed", "BIOMETRIC_ERROR");
-                            }
-                        }
-                    });
-            BiometricPrompt.PromptInfo info = new BiometricPrompt.PromptInfo.Builder()
-                    .setTitle("KASH MONI VAULT")
-                    .setSubtitle(subtitle)
-                    .setNegativeButtonText("Use password")
-                    .setAllowedAuthenticators(AUTHENTICATORS)
-                    .setConfirmationRequired(false)
-                    .build();
-            prompt.authenticate(info, new BiometricPrompt.CryptoObject(cipher));
-        } catch (Exception e) {
-            call.reject("Could not start the fingerprint prompt", "BIOMETRIC_ERROR");
-        }
+                        });
+                BiometricPrompt.PromptInfo info = new BiometricPrompt.PromptInfo.Builder()
+                        .setTitle("KASH MONI VAULT")
+                        .setSubtitle(subtitle)
+                        .setNegativeButtonText("Use password")
+                        .setAllowedAuthenticators(AUTHENTICATORS)
+                        .setConfirmationRequired(false)
+                        .build();
+                prompt.authenticate(info, new BiometricPrompt.CryptoObject(cipher));
+            } catch (Exception e) {
+                if (!done.getAndSet(true)) {
+                    prompting = false;
+                    call.reject("Could not start the fingerprint prompt", "BIOMETRIC_ERROR");
+                }
+            }
+        });
     }
 
     @PluginMethod
@@ -185,11 +229,13 @@ public class BiometricVaultPlugin extends Plugin {
             ks.load(null);
             // A key left over from an earlier enrollment may be bound to a fingerprint that is gone.
             if (ks.containsAlias(ALIAS)) ks.deleteEntry(ALIAS);
-            SecretKey key = createKey();
-            Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
-            c.init(Cipher.ENCRYPT_MODE, key);
+            final SecretKey key = createKey();
             final Context ctx = getContext();
-            prompt(c, "Confirm it is you to turn on fingerprint", call, new Authed() {
+            prompt(() -> {
+                Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+                c.init(Cipher.ENCRYPT_MODE, key);
+                return c;
+            }, "Confirm it is you to turn on fingerprint", call, new Authed() {
                 @Override
                 public void use(Cipher authed) throws Exception {
                     byte[] iv = authed.getIV();
@@ -226,16 +272,22 @@ public class BiometricVaultPlugin extends Plugin {
                 call.reject("Fingerprint unlock is out of date", "KEY_INVALID");
                 return;
             }
-            Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+            final SecretKey decKey = key;
             try {
-                c.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(TAG_BITS, iv));
+                // Probe once now so a key invalidated by a new fingerprint is reported straight away.
+                Cipher probe = Cipher.getInstance("AES/GCM/NoPadding");
+                probe.init(Cipher.DECRYPT_MODE, decKey, new GCMParameterSpec(TAG_BITS, iv));
             } catch (Exception e) {
                 // KeyPermanentlyInvalidatedException: a fingerprint was added or removed after enrollment.
                 forget();
                 call.reject("Fingerprint unlock is out of date", "KEY_INVALID");
                 return;
             }
-            prompt(c, "Confirm it is you to unlock", call, new Authed() {
+            prompt(() -> {
+                Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+                c.init(Cipher.DECRYPT_MODE, decKey, new GCMParameterSpec(TAG_BITS, iv));
+                return c;
+            }, "Confirm it is you to unlock", call, new Authed() {
                 @Override
                 public void use(Cipher authed) throws Exception {
                     byte[] plain = authed.doFinal(ct);

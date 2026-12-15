@@ -69,19 +69,23 @@ export function sourcesFor(coin: Coin, prefs: Prefs, addresses: AddressBook): So
 export function useBalances(prefs: Prefs, addresses: AddressBook, onDiscovered: (key: string, index: number) => void) {
   const [balances, setBalances] = useState<BalanceState>({});
   const discovering = useRef(false);
+  const lastDiscovery = useRef(0);
 
   const refresh = useCallback(() => {
     const coins = visibleCoins(prefs);
     setBalances((b) => Object.fromEntries(coins.map((c) => [c.id, { ...b[c.id], loading: true }])));
     for (const c of coins) {
       const adapter = getAdapter(c.chain, prefs.mode, prefs.tonVersion);
-      Promise.all(sourcesFor(c, prefs, addresses).map((s) => adapter.getBalance(c, s.address)))
+      const srcs = sourcesFor(c, prefs, addresses).map((s) => s.address);
+      // TON asks toncenter for all our addresses in one request; other chains answer one by one.
+      (adapter.getBalances ? adapter.getBalances(c, srcs) : Promise.all(srcs.map((a) => adapter.getBalance(c, a))))
         .then((vals) => setBalances((b) => ({ ...b, [c.id]: { value: vals.reduce((x, y) => x + y, 0n) } })))
         .catch((e) => setBalances((b) => ({ ...b, [c.id]: { value: b[c.id]?.value, error: shortError(e) } })));
     }
     // After a restore, funds may sit on later receive addresses. Look a few ahead and move up if used.
-    if (!discovering.current) {
+    if (!discovering.current && Date.now() - lastDiscovery.current > 60000) {
       discovering.current = true;
+      lastDiscovery.current = Date.now();
       const multi = coins.filter((c) => isMulti(c, prefs));
       Promise.all(
         multi.map(async (c) => {
@@ -101,6 +105,22 @@ export function useBalances(prefs: Prefs, addresses: AddressBook, onDiscovered: 
 
   useEffect(() => {
     refresh();
+    // Balances also refresh by themselves: when the app comes back to the screen (the phone was
+    // unlocked, another app was open), when the network comes back, and every 20 seconds while
+    // the wallet is on screen - so money that arrives shows up without pulling to refresh.
+    const again = () => {
+      if (document.visibilityState !== 'hidden') refresh();
+    };
+    document.addEventListener('visibilitychange', again);
+    window.addEventListener('focus', again);
+    window.addEventListener('online', again);
+    const timer = setInterval(again, 20000);
+    return () => {
+      document.removeEventListener('visibilitychange', again);
+      window.removeEventListener('focus', again);
+      window.removeEventListener('online', again);
+      clearInterval(timer);
+    };
   }, [refresh]);
   return { balances, refresh };
 }

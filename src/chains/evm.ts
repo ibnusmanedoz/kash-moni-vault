@@ -111,12 +111,16 @@ export function evmAdapter(mode: NetworkMode, chain: EvmChainId): ChainAdapter {
     async prepare(draft: SendDraft): Promise<Prepared> {
       const from = getAddress(draft.from);
       const to = getAddress(draft.to);
-      const chainId = await client.getChainId();
-      if (chainId !== cfg.chainId) throw new Error(`RPC returned chain ${chainId}, expected ${cfg.chainId}`);
       const token = draft.coin.contract as `0x${string}` | undefined;
-      const tokenBal = token
-        ? await client.readContract({ address: token, abi: erc20Abi, functionName: 'balanceOf', args: [from] })
-        : 0n;
+      // One round trip for everything that does not depend on anything else: chain check, token
+      // balance, nonce and native balance (each of these used to be awaited one after another).
+      const [chainId, tokenBal, nonce, nativeBal] = await Promise.all([
+        client.getChainId(),
+        token ? client.readContract({ address: token, abi: erc20Abi, functionName: 'balanceOf', args: [from] }) : Promise.resolve(0n),
+        client.getTransactionCount({ address: from, blockTag: 'pending' }),
+        client.getBalance({ address: from }),
+      ]);
+      if (chainId !== cfg.chainId) throw new Error(`RPC returned chain ${chainId}, expected ${cfg.chainId}`);
       // Max: tokens send the whole token balance; native coins are sized after the fee is known.
       let amount = draft.max && token ? tokenBal : draft.amount;
       const callFor = (value: bigint) =>
@@ -124,26 +128,26 @@ export function evmAdapter(mode: NetworkMode, chain: EvmChainId): ChainAdapter {
           ? { to: getAddress(token), value: 0n, data: encodeFunctionData({ abi: erc20Abi, functionName: 'transfer', args: [to, amount] }) }
           : { to, value, data: undefined };
       const estimateCall = callFor(draft.max && !token ? 0n : amount);
-      const [nonce, gasEst, nativeBal] = await Promise.all([
-        client.getTransactionCount({ address: from, blockTag: 'pending' }),
+      const bump = draft.feeLevel === 'fast' ? 15n : draft.feeLevel === 'slow' ? 9n : 10n;
+      type PerGas = { type: 'eip1559'; maxFeePerGas: bigint; maxPriorityFeePerGas: bigint } | { type: 'legacy'; gasPrice: bigint };
+      // Gas estimate and the per-gas fee lookup are independent, so they go out together.
+      const feeLookup: Promise<PerGas> = (async () => {
+        try {
+          const f = await client.estimateFeesPerGas({ type: 'eip1559' });
+          const prio = (f.maxPriorityFeePerGas * bump) / 10n;
+          const maxFeePerGas = f.maxFeePerGas + prio - f.maxPriorityFeePerGas;
+          return { type: 'eip1559', maxFeePerGas, maxPriorityFeePerGas: prio };
+        } catch {
+          const gasPrice = ((await client.getGasPrice()) * bump) / 10n;
+          return { type: 'legacy', gasPrice };
+        }
+      })();
+      const [gasEst, fees] = await Promise.all([
         client.estimateGas({ account: from, to: estimateCall.to, value: estimateCall.value, data: estimateCall.data }),
-        client.getBalance({ address: from }),
+        feeLookup,
       ]);
       const gas = token ? (gasEst * 13n) / 10n : gasEst;
-      const bump = draft.feeLevel === 'fast' ? 15n : draft.feeLevel === 'slow' ? 9n : 10n;
-      let fees: { type: 'eip1559'; maxFeePerGas: bigint; maxPriorityFeePerGas: bigint } | { type: 'legacy'; gasPrice: bigint };
-      let maxFee: bigint;
-      try {
-        const f = await client.estimateFeesPerGas({ type: 'eip1559' });
-        const prio = (f.maxPriorityFeePerGas * bump) / 10n;
-        const maxFeePerGas = f.maxFeePerGas + prio - f.maxPriorityFeePerGas;
-        fees = { type: 'eip1559', maxFeePerGas, maxPriorityFeePerGas: prio };
-        maxFee = gas * maxFeePerGas;
-      } catch {
-        const gasPrice = ((await client.getGasPrice()) * bump) / 10n;
-        fees = { type: 'legacy', gasPrice };
-        maxFee = gas * gasPrice;
-      }
+      const maxFee = fees.type === 'eip1559' ? gas * fees.maxFeePerGas : gas * fees.gasPrice;
       if (draft.max && !token) {
         amount = nativeBal - maxFee;
         if (amount <= 0n) throw new Error(`Not enough ${nativeSym} to cover the network fee`);

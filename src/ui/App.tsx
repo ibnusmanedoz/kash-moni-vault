@@ -267,6 +267,11 @@ function Unlock(props: {
       live = false;
     };
   }, []);
+  // The password field takes focus only once we know fingerprint is not set up. Autofocusing at
+  // mount popped the keyboard up over the fingerprint button, and the first tap went to closing it.
+  useEffect(() => {
+    if (bio && !bio.ready) document.querySelector<HTMLInputElement>('.pw input')?.focus();
+  }, [bio]);
   const submitFingerprint = async () => {
     if (busy) return;
     setBusy(true);
@@ -307,7 +312,6 @@ function Unlock(props: {
         label="Password"
         value={pw}
         onChange={setPw}
-        autoFocus={!bio?.ready}
         onEnter={submit}
       />
       <ErrorBox error={error} />
