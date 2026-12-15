@@ -5,10 +5,10 @@ import { ed25519 } from '@noble/curves/ed25519.js';
 import { deriveEd25519 } from '../core/keys';
 import { wipe } from '../core/bytes';
 import { net, PATHS } from '../core/networks';
-import type { ChainAdapter, HistoryItem, NetworkMode, Prepared, SendDraft, TonWalletVersion } from '../core/types';
+import type { ChainAdapter, HistoryItem, NetworkMode, Prepared, SendDraft, SourceAddress, TonWalletVersion } from '../core/types';
 import type { Transaction } from '@ton/core';
 import { getJson } from './http';
-import { base64ToHex } from './history';
+import { base64ToHex, mergeHistory } from './history';
 
 /** Upper bound we reserve for TON network fees when checking balance. */
 export const TON_FEE_RESERVE = 15_000_000n; // 0.015 GRAM
@@ -102,20 +102,34 @@ export function readJettonTransferBody(body: Cell): { amount: bigint; to: Addres
 
 
 
-export function tonWallet(publicKey: Uint8Array, version: TonWalletVersion, mode: NetworkMode) {
+/** Wallet v5 packs its subwallet number into 15 bits of the wallet id, so 0..32767 is the whole range. */
+export const MAX_SUBWALLET = 32767;
+
+/**
+ * SECURITY-REVIEW: `subwallet` chooses both the address and the wallet id this key signs its
+ * transfers with, so a wrong number signs for a different wallet. v5 only (v4 refuses anything
+ * but 0), 15 bits wide, and wallet.ts keeps the rotation inside this range.
+ * The TON wallet contract for a public key. `subwallet` says which address of that key we mean:
+ * wallet v5 keeps one address per subwallet number (same key, same phrase), wallet v4 has exactly one.
+ */
+export function tonWallet(publicKey: Uint8Array, version: TonWalletVersion, mode: NetworkMode, subwallet = 0) {
+  if (!Number.isInteger(subwallet) || subwallet < 0 || subwallet > MAX_SUBWALLET) throw new Error('Bad TON subwallet number');
   const pk = Buffer.from(publicKey);
-  if (version === 'v4') return WalletContractV4.create({ workchain: 0, publicKey: pk });
+  if (version === 'v4') {
+    if (subwallet !== 0) throw new Error('TON wallet v4 has a single address');
+    return WalletContractV4.create({ workchain: 0, publicKey: pk });
+  }
   return WalletContractV5R1.create({
     publicKey: pk,
     walletId: {
       networkGlobalId: net(mode, 'ton').globalId,
-      context: { walletVersion: 'v5r1', workchain: 0, subwalletNumber: 0 },
+      context: { walletVersion: 'v5r1', workchain: 0, subwalletNumber: subwallet },
     },
   });
 }
 
-export function tonAddressFromPublicKey(publicKey: Uint8Array, version: TonWalletVersion, mode: NetworkMode): string {
-  return tonWallet(publicKey, version, mode).address.toString({
+export function tonAddressFromPublicKey(publicKey: Uint8Array, version: TonWalletVersion, mode: NetworkMode, subwallet = 0): string {
+  return tonWallet(publicKey, version, mode, subwallet).address.toString({
     bounceable: false,
     urlSafe: true,
     testOnly: mode === 'testnet',
@@ -130,8 +144,34 @@ function queueFor(endpoint: string) {
 }
 
 type Unsigned =
-  | { kind: 'gram'; to: string; bounce: boolean; value: bigint; memo?: string; from: string; all: boolean }
-  | { kind: 'jetton'; jettonWallet: string; body: string; from: string };
+  | { kind: 'gram'; to: string; bounce: boolean; value: bigint; memo?: string; from: string; subwallet: number; all: boolean }
+  | { kind: 'jetton'; jettonWallet: string; body: string; from: string; subwallet: number };
+
+/** Exact smallest-unit -> text for the notes below (never floats). */
+function fmtUnits(value: bigint, decimals: number): string {
+  const base = 10n ** BigInt(decimals);
+  const whole = value / base;
+  const frac = (value % base).toString().padStart(decimals, '0').replace(/0+$/, '');
+  return frac ? `${whole}.${frac}` : `${whole}`;
+}
+
+/**
+ * Which of our addresses pays. A TON transfer is signed by one wallet contract, so it must be a single
+ * address: the first that covers amount + fee, else the biggest (so the error can name it).
+ */
+export function pickGramSource(held: { src: SourceAddress; bal: bigint }[], amount: bigint, max: boolean, reserve: bigint) {
+  const biggest = held.reduce((a, b) => (b.bal > a.bal ? b : a));
+  if (max) return biggest;
+  return held.find((h) => h.bal >= amount + reserve) ?? biggest;
+}
+
+/** Which address's jetton wallet sends: the biggest holding at least `amount` (biggest of all for "send all"). */
+export function pickJettonSource<T extends { src: SourceAddress; bal: bigint }>(held: T[], amount: bigint, max: boolean): T | undefined {
+  if (!held.length) return undefined;
+  const biggest = held.reduce((a, b) => (b.bal > a.bal ? b : a));
+  if (max) return biggest;
+  return held.filter((h) => h.bal >= amount).sort((a, b) => (b.bal > a.bal ? 1 : -1))[0];
+}
 
 export function tonAdapter(mode: NetworkMode, version: TonWalletVersion): ChainAdapter {
   const cfg = net(mode, 'ton');
@@ -162,14 +202,33 @@ export function tonAdapter(mode: NetworkMode, version: TonWalletVersion): ChainA
 
   return {
     chain: 'ton',
-    multiAddress: false,
-    deriveAddress(seed) {
+    // Wallet v5 keeps one address per subwallet number, so it can hand out a fresh address per payment.
+    // Wallet v4 has a single address and cannot rotate.
+    multiAddress: version === 'w5',
+    // TON asks the network about every address, so look only a little ahead after a restore.
+    discoveryLookahead: 2,
+    deriveAddress(seed, index = 0) {
       const priv = deriveEd25519(seed, PATHS.ton);
       try {
-        return tonAddressFromPublicKey(ed25519.getPublicKey(priv), version, mode);
+        return tonAddressFromPublicKey(ed25519.getPublicKey(priv), version, mode, index);
       } finally {
         wipe(priv);
       }
+    },
+    deriveAddresses(seed, indexes) {
+      const priv = deriveEd25519(seed, PATHS.ton);
+      let pub: Uint8Array;
+      try {
+        pub = ed25519.getPublicKey(priv);
+      } finally {
+        wipe(priv);
+      }
+      return indexes.map((i) => tonAddressFromPublicKey(pub, version, mode, i));
+    },
+    /** True once this address was ever used, so a restored phrase can find rotated addresses. */
+    async hasHistory(address) {
+      const txs = await call(() => client.getTransactions(Address.parse(address), { limit: 1, archival: false }));
+      return txs.length > 0;
     },
     validateAddress(address) {
       try {
@@ -180,37 +239,68 @@ export function tonAdapter(mode: NetworkMode, version: TonWalletVersion): ChainA
       }
     },
     async getHistory(coin, addresses) {
-      const me = Address.parse(addresses[0]);
+      // One request per address (toncenter spaces them out), then merged newest first.
+      const mine = addresses.map((a) => Address.parse(a));
       if (coin.contract) {
         const v3 = cfg.toncenter.replace('/api/v2/jsonRPC', '/api/v3');
-        const r = await call(() =>
-          getJson<any>(`${v3}/jetton/transfers?owner_address=${me.toRawString()}&jetton_master=${coin.contract}&limit=25&offset=0&sort=desc`),
-        );
-        return parseJettonTransfers(r, me);
+        const lists: HistoryItem[][] = [];
+        for (const me of mine) {
+          const r = await call(() =>
+            getJson<any>(`${v3}/jetton/transfers?owner_address=${me.toRawString()}&jetton_master=${coin.contract}&limit=25&offset=0&sort=desc`),
+          );
+          lists.push(parseJettonTransfers(r, me));
+        }
+        return mergeHistory(lists);
       }
-      const txs = await call(() => client.getTransactions(me, { limit: 25, archival: false }));
-      return txs.map((t) => gramHistoryItem(t, me)).filter((h): h is HistoryItem => !!h);
+      const lists: HistoryItem[][] = [];
+      for (const me of mine) {
+        const txs = await call(() => client.getTransactions(me, { limit: 25, archival: false }));
+        lists.push(txs.map((t) => gramHistoryItem(t, me)).filter((h): h is HistoryItem => !!h));
+      }
+      return mergeHistory(lists);
     },
     async getBalance(coin, address) {
       return coin.contract ? jettonBalance(coin.contract, address) : gramBalance(address);
     },
     async prepare(draft: SendDraft): Promise<Prepared> {
       const parsed = Address.parseFriendly(draft.to);
-      const gram = await gramBalance(draft.from);
       const memo = draft.memo?.trim() || undefined;
       if (memo && memo.length > 120) throw new Error('Memo is too long (max 120 characters)');
       const notes: string[] = [];
       if (parsed.isTestOnly !== (mode === 'testnet')) notes.push('Warning: this address is marked for a different network (testnet vs mainnet).');
       if (!memo) notes.push(`No memo. Exchanges usually require a memo for ${draft.coin.symbol} deposits.`);
+      // One TON transfer is signed by a single wallet contract, so it has to come from one of our
+      // addresses on its own. Pick the one that can pay for it and say which one that is.
+      const sources = draft.sources.length ? draft.sources : [{ index: 0, address: draft.from }];
+      const many = sources.length > 1;
 
       if (draft.coin.contract) {
-        const jw = await jettonWalletOf(draft.coin.contract, draft.from);
-        const tokenBal = await jettonBalanceAt(jw);
-        const amount = draft.max ? tokenBal : draft.amount;
-        if (amount <= 0n) throw new Error(`No ${draft.coin.symbol} to send`);
-        if (tokenBal < amount) throw new Error(`Not enough ${draft.coin.symbol}`);
-        if (draft.max) notes.push(`Sends your whole ${draft.coin.symbol} balance.`);
-        if (gram < JETTON_GAS + TON_FEE_RESERVE) throw new Error('You need about 0.065 GRAM to pay the network fee for a USDT transfer');
+        // Each of our addresses has its own USDT wallet, so the tokens can only leave the address that holds them.
+        const held: { src: SourceAddress; jw: Address; bal: bigint }[] = [];
+        for (const s of sources) {
+          const jw = await jettonWalletOf(draft.coin.contract, s.address);
+          const bal = await jettonBalanceAt(jw);
+          if (bal > 0n) held.push({ src: s, jw, bal });
+        }
+        if (!held.length) throw new Error(`No ${draft.coin.symbol} to send`);
+        const biggest = held.reduce((a, b) => (b.bal > a.bal ? b : a));
+        const pick = pickJettonSource(held, draft.amount, !!draft.max);
+        if (!pick) {
+          throw new Error(
+            `Not enough ${draft.coin.symbol} in one address: address #${biggest.src.index} holds ` +
+              `${fmtUnits(biggest.bal, draft.coin.decimals)}. A TON token transfer can only come from the address that holds the tokens.`,
+          );
+        }
+        const amount = draft.max ? pick.bal : draft.amount;
+        if (many) notes.push(`Sends from address #${pick.src.index}: a TON transfer leaves one address at a time.`);
+        if (draft.max) notes.push(`Sends your whole ${draft.coin.symbol} balance of address #${pick.src.index}.`);
+        const gram = await gramBalance(pick.src.address);
+        if (gram < JETTON_GAS + TON_FEE_RESERVE) {
+          throw new Error(
+            `Address #${pick.src.index} needs about 0.065 GRAM to pay the network fee for a USDT transfer ` +
+              `(it holds ${fmtUnits(gram, 9)} GRAM).`,
+          );
+        }
         const body = jettonTransferBody({
           amount,
           to: parsed.address,
@@ -233,15 +323,30 @@ export function tonAdapter(mode: NetworkMode, version: TonWalletVersion): ChainA
             memo: back.memo,
             notes,
           },
-          unsigned: { kind: 'jetton', jettonWallet: jw.toString(), body: body.toBoc().toString('base64'), from: draft.from } satisfies Unsigned,
+          unsigned: { kind: 'jetton', jettonWallet: pick.jw.toString(), body: body.toBoc().toString('base64'), from: pick.src.address, subwallet: pick.src.index } satisfies Unsigned,
         };
       }
 
+      const held: { src: SourceAddress; bal: bigint }[] = [];
+      for (const s of sources) held.push({ src: s, bal: await gramBalance(s.address) });
+      const total = held.reduce((a, b) => a + b.bal, 0n);
+      if (total <= 0n) throw new Error('No GRAM to send');
+      const pick = pickGramSource(held, draft.amount, !!draft.max, TON_FEE_RESERVE);
+      if (!draft.max && pick.bal < draft.amount + TON_FEE_RESERVE) {
+        throw new Error(
+          `Not enough GRAM in one address: address #${pick.src.index} holds ${fmtUnits(pick.bal, 9)} GRAM.` +
+            (total > pick.bal
+              ? ` Your addresses together hold ${fmtUnits(total, 9)} GRAM, but a TON transfer is signed by one address at a time.`
+              : ''),
+        );
+      }
+      const gram = pick.bal;
       const amount = draft.max ? gram - TON_FEE_RESERVE : draft.amount;
       if (amount <= 0n) throw new Error('Not enough GRAM to cover the network fee');
-      if (!draft.max && gram < amount + TON_FEE_RESERVE) throw new Error('Not enough GRAM for amount plus network fee (about 0.015)');
+      if (many) notes.push(`Sends from address #${pick.src.index}: a TON transfer comes from one address at a time.`);
       if (draft.max) {
         notes.push('Sends your entire GRAM balance. The receiver gets it minus the actual network fee (the amount shown is an estimate).');
+        if (many) notes.push(`That is the whole balance of address #${pick.src.index}, not of your other addresses.`);
         notes.push('Warning: your TON wallet will be empty, so you cannot move USDT on TON until you add some GRAM again.');
       }
       notes.push(parsed.isBounceable ? 'Bounceable address: if the receiver wallet is not active, funds return to you.' : 'Non-bounceable address.');
@@ -259,7 +364,16 @@ export function tonAdapter(mode: NetworkMode, version: TonWalletVersion): ChainA
           memo,
           notes,
         },
-        unsigned: { kind: 'gram', to: draft.to, bounce: parsed.isBounceable, value: draft.max ? 0n : amount, memo, from: draft.from, all: !!draft.max } satisfies Unsigned,
+        unsigned: {
+          kind: 'gram',
+          to: draft.to,
+          bounce: parsed.isBounceable,
+          value: draft.max ? 0n : amount,
+          memo,
+          from: pick.src.address,
+          subwallet: pick.src.index,
+          all: !!draft.max,
+        } satisfies Unsigned,
       };
     },
     async signAndBroadcast(prepared, seed) {
@@ -268,7 +382,7 @@ export function tonAdapter(mode: NetworkMode, version: TonWalletVersion): ChainA
       const kp = keyPairFromSeed(Buffer.from(priv));
       wipe(priv);
       try {
-        const wallet = tonWallet(kp.publicKey, version, mode);
+        const wallet = tonWallet(kp.publicKey, version, mode, u.subwallet);
         if (wallet.address.toString(fmtOpts) !== u.from) throw new Error('Key does not match sending address');
         // Step by step (each through the queue) instead of the library's burst of calls.
         const state = await call(() => client.getContractState(wallet.address));

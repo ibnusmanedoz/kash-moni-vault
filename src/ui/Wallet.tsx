@@ -3,7 +3,7 @@ import { coinsFor, nativeSymbol, net } from '../core/networks';
 import { fiatValue, priceOf } from '../core/prices';
 import type { Prefs } from '../core/prefs';
 import type { Coin, SourceAddress } from '../core/types';
-import { addressKey, ADDRESS_BATCH } from '../core/wallet';
+import { addressKey, addressBatch } from '../core/wallet';
 import { getAdapter } from '../chains';
 import type { AddressBook } from '../platform';
 import { AddressText, ErrorBox, ExternalLink, PasswordField, Qr, Screen, copyWithAutoClear } from './components';
@@ -19,12 +19,13 @@ export function visibleCoins(prefs: Prefs): Coin[] {
   );
 }
 
-function isMulti(coin: Coin) {
-  return coin.chain === 'btc' || coin.chain === 'dash' || coin.chain === 'kaspa';
+/** Chains that hand out a fresh address per payment (the adapter decides; TON v5 does, v4 does not). */
+function isMulti(coin: Coin, prefs: Prefs) {
+  return getAdapter(coin.chain, prefs.mode, prefs.tonVersion).multiAddress;
 }
 
 export function receiveIndexOf(coin: Coin, prefs: Prefs): number {
-  return isMulti(coin) ? (prefs.receiveIndex[`${prefs.mode}:${coin.chain}`] ?? 0) : 0;
+  return isMulti(coin, prefs) ? (prefs.receiveIndex[`${prefs.mode}:${coin.chain}`] ?? 0) : 0;
 }
 
 /** Index 0 address (sends from here, receives change). */
@@ -39,7 +40,7 @@ export function receiveAddressFor(coin: Coin, prefs: Prefs, addresses: AddressBo
 
 /** Spare addresses already derived past the current one, so "New receive address" needs no password. */
 export function spareAddresses(coin: Coin, prefs: Prefs, addresses: AddressBook): number {
-  if (!isMulti(coin)) return 0;
+  if (!isMulti(coin, prefs)) return 0;
   const from = receiveIndexOf(coin, prefs);
   let n = 0;
   while (n < 200 && addresses[addressKey(prefs.mode, coin.chain, prefs.tonVersion, from + n + 1)]) n++;
@@ -73,13 +74,14 @@ export function useBalances(prefs: Prefs, addresses: AddressBook, onDiscovered: 
     // After a restore, funds may sit on later receive addresses. Look a few ahead and move up if used.
     if (!discovering.current) {
       discovering.current = true;
-      const multi = coins.filter(isMulti);
+      const multi = coins.filter((c) => isMulti(c, prefs));
       Promise.all(
         multi.map(async (c) => {
           const adapter = getAdapter(c.chain, prefs.mode, prefs.tonVersion);
           const cur = receiveIndexOf(c, prefs);
+          const lookahead = adapter.discoveryLookahead ?? 3;
           let found = -1;
-          for (let i = cur + 1; i <= cur + 3; i++) {
+          for (let i = cur + 1; i <= cur + lookahead; i++) {
             const a = addresses[addressKey(prefs.mode, c.chain, prefs.tonVersion, i)];
             if (a && (await adapter.hasHistory?.(a).catch(() => false))) found = i;
           }
@@ -253,7 +255,14 @@ export function CoinView(props: {
           Token address on {network}. Network fees are paid in {nativeSymbol(coin.chain)}, so keep a little {nativeSymbol(coin.chain)} here too.
         </p>
       )}
-      {coin.chain === 'ton' && <p className="small muted center">Wallet version: {prefs.tonVersion === 'w5' ? 'W5' : 'v4R2'}.</p>}
+      {coin.chain === 'ton' && (
+        <p className="small muted center">
+          Wallet version: {prefs.tonVersion === 'w5' ? 'W5' : 'v4R2'}.
+          {prefs.tonVersion === 'w5'
+            ? ' Every address below is the same key on a different W5 subwallet, so one phrase controls them all.'
+            : ' v4R2 has a single address - switch to W5 in Settings to hand out a fresh one per payment.'}
+        </p>
+      )}
       <div className="center">
         <Qr value={address} />
       </div>
@@ -287,13 +296,13 @@ export function CoinView(props: {
       )}
       {adapter.multiAddress && !canNew && !askPw && (
         <button className="secondary" onClick={() => setAskPw(true)}>
-          Change address now
+          Get more receive addresses
         </button>
       )}
       {adapter.multiAddress && askPw && (
         <>
           <p className="small muted center">
-            That was the last spare address. Enter your password once and the vault makes {ADDRESS_BATCH} more from your
+            That was the last spare address. Enter your password once and the vault makes {addressBatch(coin.chain)} more from your
             recovery phrase - then tap "New receive address" as often as you like.
           </p>
           <PasswordField label="Password" value={pw} onChange={setPw} autoFocus onEnter={submitPw} />
@@ -310,13 +319,16 @@ export function CoinView(props: {
               Cancel
             </button>
             <button className="primary" disabled={busy || !pw} onClick={submitPw}>
-              {busy ? 'Making addresses...' : `Make ${ADDRESS_BATCH} more`}
+              {busy ? 'Making addresses...' : `Make ${addressBatch(coin.chain)} more`}
             </button>
           </div>
         </>
       )}
       {!adapter.multiAddress && !coin.contract && (
-        <p className="small muted center">{network} uses one permanent address per wallet.</p>
+        <p className="small muted center">
+          {network} uses one permanent address per wallet.
+          {coin.chain === 'ton' && prefs.tonVersion === 'v4' ? ' Switch to wallet W5 in Settings to hand out a fresh address per payment.' : ''}
+        </p>
       )}
       <button className="primary" onClick={props.onSend}>
         Send {coin.symbol}

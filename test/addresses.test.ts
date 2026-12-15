@@ -61,9 +61,21 @@ describe('deriving fresh receive addresses on demand', () => {
   });
 
   it('refuses chains that only ever have one address', () => {
-    for (const chain of ['tron', 'ton', 'eth', 'bsc', 'polygon', 'arbitrum'] as const) {
+    for (const chain of ['tron', 'eth', 'bsc', 'polygon', 'arbitrum'] as const) {
       expect(() => deriveReceiveRange(seed, 'mainnet', chain, 1, 2)).toThrow(/one permanent address/);
     }
+  });
+
+  it('rotates TON on wallet v5 and refuses it on v4 (which has a single address)', () => {
+    const w5 = getAdapter('ton', 'mainnet', 'w5');
+    const v4 = getAdapter('ton', 'mainnet', 'v4');
+    expect(w5.multiAddress).toBe(true);
+    expect(v4.multiAddress).toBe(false);
+    expect(deriveReceiveRange(seed, 'mainnet', 'ton', 3, 2)).toEqual([
+      w5.deriveAddress(seed, 3),
+      w5.deriveAddress(seed, 4),
+    ]);
+    expect(() => v4.deriveAddress(seed, 1)).toThrow(/single address/);
   });
 
   it('refuses nonsensical ranges instead of deriving junk', () => {

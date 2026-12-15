@@ -77,6 +77,8 @@ export interface ChainAdapter {
   getBalance(coin: Coin, address: string): Promise<bigint>;
   /** UTXO chains: has this address ever received anything? (used to discover addresses after a restore) */
   hasHistory?(address: string): Promise<boolean>;
+  /** How many addresses past the current one to check after a restore (default 3). */
+  discoveryLookahead?: number;
   /** Recent activity for this coin across our addresses (newest first). Absent where no free API exists. */
   getHistory?(coin: Coin, addresses: string[]): Promise<HistoryItem[]>;
   /** Builds the unsigned transaction and its preview. */

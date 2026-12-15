@@ -10,7 +10,7 @@ Send and receive only. No swaps, no dApp connections, no servers, no accounts.
 | KAS | Kaspa | new address on request | m/44'/111111'/0'/0/i |
 | ETH, POL, BNB, ETH on Arbitrum | Ethereum, Polygon, BNB Chain, Arbitrum One | one 0x address for all four | m/44'/60'/0'/0/0 |
 | TRX | Tron (T...) | one permanent address | m/44'/195'/0'/0/0 |
-| GRAM | TON, wallet W5 or v4R2 | one permanent address | m/44'/607'/0' (SLIP-10 ed25519) |
+| GRAM | TON, wallet W5 or v4R2 | new address per payment on W5 (one on v4R2) | m/44'/607'/0' (SLIP-10 ed25519) |
 
 **USDT on six networks** (shown as separate rows, each labelled with its network):
 
@@ -60,15 +60,20 @@ they never change what is sent. Testnet coins show no value.
 
 ### Constant or changing addresses?
 
-- **Account chains** (EVM, Tron, TON) have one permanent address. Every coin and token on that
-  chain uses it, so there is no "new address" button there.
+- **Account chains** (EVM, Tron) have one permanent address. Every coin and token on that chain
+  uses it, so there is no "new address" button there.
+- **TON wallet W5** hands out a fresh address per payment too, because it is the same key on a
+  different *subwallet* number. TON v4R2 has one permanent address; the version is chosen in
+  Settings (W5 by default).
 - **UTXO chains** (BTC, Dash, Kaspa) can use a fresh address per payment for privacy. Tap
   **New receive address** on the coin screen. Old addresses keep working forever; the balance
-  adds them all up; sends can spend from all of them; change returns to address #0.
-  After restoring a phrase, the app checks a few addresses ahead on every refresh and moves up
-  automatically if they were used. 10 unused addresses are ready right after unlocking; when they
-  run out the button becomes **Change address now**, which asks for your password once and makes 20
-  more from your recovery phrase - so you never have to lock and unlock again.
+  adds them all up; sends can spend from all of them; change returns to address #0. A TON transfer
+  is signed by one wallet at a time, so it goes from the address that holds enough and the app tells
+  you which one. After restoring a phrase, the app checks a few addresses ahead on every
+  refresh and moves up automatically if they were used. 10 unused addresses are ready right after
+  unlocking, 5 on TON (each TON address costs a network query). When they run out the button
+  becomes **Get more receive addresses**, which asks for your password once and makes 20 more (5 on
+  TON) from your recovery phrase - so you never have to lock and unlock again.
 
 The same recovery phrase gives the same addresses on the phone and in Chrome, and in Trust Wallet
 (BTC, EVM chains, Tron, TON, Dash) and Kaspa wallets that use the standard paths.
@@ -170,7 +175,9 @@ Pin it from the puzzle icon. To update, replace the folder contents and click th
 Key derivation is checked against values computed by an **independent implementation**
 (Python `hashlib` + `bip_utils`) and published specs: BIP-39 official vector, BIP-32 vector 1,
 BIP-84 example address, the well-known ETH address of the `abandon ... about` phrase, TON SLIP-10
-keys, Tron and Dash addresses, and second receive addresses for BTC, Dash and Kaspa. Tron
+keys, Tron and Dash addresses, and second receive addresses for BTC, Dash and Kaspa. TON W5
+subwallet addresses are checked against `@ton/ton`, and a signed v5 transfer is unpacked to prove
+the wallet id carries the right subwallet number. Tron
 transactions match TronWeb byte for byte. BTC and Dash sends that spend from two receive
 addresses are built and signed offline against a mock API, and each input is checked to carry the
 right key. A test fails if any API host is missing from the CSP or the extension manifest. Kaspa address, sighash and transaction ID are cross-checked against the open-source OKX
@@ -183,7 +190,8 @@ KDF parameters.
 - **Not professionally audited.** It is careful, tested code, but treat it as new software.
   Keep large holdings on a hardware wallet.
 - No biometric unlock yet (password only).
-- One address per chain (like Trust Wallet). BTC change returns to the same address.
+- One address per chain, except a fresh one on request for BTC, Dash, Kaspa and TON W5 (like Trust
+  Wallet's account chains, plus rotation).
 - History opens in the block explorer instead of inside the app.
 - TON: the reference shown after sending is the wallet `seqno`; check the explorer for the hash.
   Fee shown is a reserved maximum (0.015 GRAM); the real fee is lower. USDT on TON attaches

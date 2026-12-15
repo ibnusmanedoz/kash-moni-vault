@@ -12,11 +12,22 @@ export const LOOKAHEAD = 10;
 /** Addresses one "Get more addresses" tap derives, so the password is rarely needed. */
 export const ADDRESS_BATCH = 20;
 
+/**
+ * TON asks the network about every address it scans, so one password entry makes fewer there.
+ */
+export const TON_ADDRESS_BATCH = 5;
+
+/** How many addresses one password entry derives on this chain. */
+export function addressBatch(chain: ChainId): number {
+  return chain === 'ton' ? TON_ADDRESS_BATCH : ADDRESS_BATCH;
+}
+
 /** Highest receive index we index into prefs; keeps a runaway counter from growing without bound. */
 export const MAX_RECEIVE_INDEX = 9999;
 
 export function addressKey(mode: NetworkMode, chain: ChainId, tonVersion: TonWalletVersion, index = 0): string {
-  if (chain === 'ton') return `${mode}:ton:${tonVersion}`;
+  // TON wallet v5 keeps one address per subwallet number, so it rotates like the UTXO chains.
+  if (chain === 'ton') return tonVersion === 'w5' ? `${mode}:ton:w5:${index}` : `${mode}:ton:v4`;
   if (chain === 'btc' || chain === 'dash' || chain === 'kaspa') return `${mode}:${chain}:${index}`;
   return `${mode}:${chain}`;
 }
@@ -30,8 +41,8 @@ export function deriveAllAddresses(seed: Uint8Array, receiveIndex: Record<string
   for (const mode of ['mainnet', 'testnet'] as NetworkMode[]) {
     for (const chain of ALL_CHAINS) {
       if (chain === 'ton') {
-        for (const v of ['w5', 'v4'] as TonWalletVersion[]) book[addressKey(mode, chain, v)] = getAdapter(chain, mode, v).deriveAddress(seed);
-        continue;
+        // v4 has a single address; v5 gets one per subwallet number, like the UTXO chains.
+        book[addressKey(mode, chain, 'v4')] = getAdapter(chain, mode, 'v4').deriveAddress(seed);
       }
       const adapter = getAdapter(chain, mode, 'w5');
       if (adapter.multiAddress && adapter.deriveAddresses) {
