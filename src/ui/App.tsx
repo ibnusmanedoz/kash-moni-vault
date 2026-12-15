@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { coinsFor } from '../core/networks';
 import { clearPrefs, loadPrefs, savePrefs, type Prefs } from '../core/prefs';
-import { addressBatch, MAX_RECEIVE_INDEX, extendSession, lock as lockWallet, moreReceiveAddresses, unlock } from '../core/wallet';
+import { addressBatch, bookIsCurrent, MAX_RECEIVE_INDEX, extendSession, lock as lockWallet, moreReceiveAddresses, unlock } from '../core/wallet';
 import { platform, SESSION_MINUTES, type AddressBook } from '../platform';
 import { ErrorBox, Logo, PasswordField, Screen } from './components';
 import { Onboarding } from './Onboarding';
@@ -38,10 +38,14 @@ export function App() {
       const vault = await platform.loadVault();
       if (!vault) return setPhase('onboarding');
       const s = await platform.loadSession();
-      if (s) {
+      if (s && bookIsCurrent(s.addresses)) {
         setAddresses(s.addresses);
         setPhase('unlocked');
-      } else setPhase('locked');
+      } else {
+        // Session left over from an older version whose address names differ: unlock again.
+        if (s) await platform.clearSession();
+        setPhase('locked');
+      }
     })().catch((e) => setFatal(String(e?.message ?? e)));
     platform.onShouldLock(() => void doLock());
     platform.onBack(() => setRoute((r) => (r.name === 'home' ? r : { name: 'home' })));

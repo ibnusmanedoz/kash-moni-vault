@@ -10,6 +10,7 @@ import { mnemonicToSeed } from '../src/core/keys';
 import { getAdapter } from '../src/chains';
 import { buildExternalBoc, pickGramSource, pickJettonSource, tonAddressFromPublicKey, tonWallet } from '../src/chains/ton';
 import { TEST_MNEMONIC } from './fixtures';
+import { addressKey, bookIsCurrent, deriveAllAddresses } from '../src/core/wallet';
 
 const seed = mnemonicToSeed(TEST_MNEMONIC);
 const w5 = getAdapter('ton', 'mainnet', 'w5');
@@ -154,5 +155,35 @@ describe('TON rotated addresses stay well formed', () => {
     const parsed = Address.parseFriendly(a);
     expect(parsed.isBounceable).toBe(false);
     expect(parsed.isTestOnly).toBe(false);
+  });
+});
+
+describe('stale unlocked sessions are rejected', () => {
+  // v0.6.0 and older stored the TON W5 address under `mainnet:ton:w5` (no subwallet number).
+  const fresh = deriveAllAddresses(seed);
+  it('accepts a book this version derived', () => {
+    expect(bookIsCurrent(fresh)).toBe(true);
+  });
+
+  it('rejects a book from before W5 rotation, so the vault asks for the password again', () => {
+    const old: Record<string, string> = {};
+    for (const [k, v] of Object.entries(fresh)) if (!k.includes(':ton:w5:')) old[k] = v;
+    old['mainnet:ton:w5'] = fresh[addressKey('mainnet', 'ton', 'w5', 0)];
+    old['testnet:ton:w5'] = fresh[addressKey('testnet', 'ton', 'w5', 0)];
+    expect(bookIsCurrent(old)).toBe(false);
+  });
+
+  it('rejects a book missing any chain, a network or the TON v4 address', () => {
+    const noTon = { ...fresh };
+    for (const k of Object.keys(noTon)) if (k.includes(':ton:')) delete noTon[k];
+    expect(bookIsCurrent(noTon)).toBe(false);
+
+    const noTestnet = { ...fresh };
+    for (const k of Object.keys(noTestnet)) if (k.startsWith('testnet:')) delete noTestnet[k];
+    expect(bookIsCurrent(noTestnet)).toBe(false);
+
+    const noV4 = { ...fresh };
+    delete noV4[addressKey('mainnet', 'ton', 'v4')];
+    expect(bookIsCurrent(noV4)).toBe(false);
   });
 });

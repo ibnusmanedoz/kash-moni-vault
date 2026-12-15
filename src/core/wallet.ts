@@ -57,6 +57,22 @@ export function deriveAllAddresses(seed: Uint8Array, receiveIndex: Record<string
   return book;
 }
 
+/**
+ * True when an unlocked session's address book was made by this version: it must hold the address
+ * every chain shows at receive index 0 on both networks (plus TON v4). TON W5 rotation in v0.7.0
+ * renamed its keys, so books kept in the browser session by older builds fail this check: the
+ * session is dropped and the vault asks for the password again instead of crashing on a blank screen.
+ */
+export function bookIsCurrent(addresses: AddressBook): boolean {
+  for (const mode of ['mainnet', 'testnet'] as NetworkMode[]) {
+    for (const chain of ALL_CHAINS) {
+      if (chain === 'ton' && !addresses[addressKey(mode, chain, 'v4')]) return false;
+      if (!addresses[addressKey(mode, chain, 'w5', 0)]) return false;
+    }
+  }
+  return true;
+}
+
 async function startSession(addresses: AddressBook) {
   await platform.saveSession({ until: Date.now() + SESSION_MINUTES * 60_000, addresses });
 }

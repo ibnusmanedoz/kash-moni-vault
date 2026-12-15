@@ -214,7 +214,7 @@ export function CoinView(props: {
   const { coin, prefs } = props;
   const adapter = getAdapter(coin.chain, prefs.mode, prefs.tonVersion);
   const index = receiveIndexOf(coin, prefs);
-  const address = receiveAddressFor(coin, prefs, props.addresses);
+  const address = receiveAddressFor(coin, prefs, props.addresses) ?? '';
   const canNew = adapter.multiAddress && !!props.addresses[addressKey(prefs.mode, coin.chain, prefs.tonVersion, index + 1)];
   const [copied, setCopied] = useState(false);
   const [askPw, setAskPw] = useState(false);
@@ -287,8 +287,11 @@ export function CoinView(props: {
         >
           {copied ? 'Copied (clears in 60s)' : 'Copy address'}
         </button>
-        <ExternalLink href={adapter.explorerAddress(address)}>Explorer</ExternalLink>
+        {address && <ExternalLink href={adapter.explorerAddress(address)}>Explorer</ExternalLink>}
       </div>
+      {!address && (
+        <div className="error small">Address unavailable. Lock the vault (🔒) and unlock it to rebuild the addresses.</div>
+      )}
       {adapter.multiAddress && canNew && (
         <button className="secondary" onClick={props.onNewAddress}>
           New receive address

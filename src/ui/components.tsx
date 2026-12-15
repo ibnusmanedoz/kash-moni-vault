@@ -33,9 +33,10 @@ export function Logo({ size = 56 }: { size?: number }) {
   );
 }
 
-export function Qr({ value }: { value: string }) {
+export function Qr({ value }: { value?: string }) {
   const [src, setSrc] = useState('');
   useEffect(() => {
+    if (!value) return setSrc('');
     QRCode.toDataURL(value, { margin: 1, width: 220, errorCorrectionLevel: 'M' }).then(setSrc).catch(() => setSrc(''));
   }, [value]);
   return src ? <img className="qr" src={src} alt="Address QR code" width={220} height={220} /> : <div className="qr" />;
@@ -56,7 +57,8 @@ export function ErrorBox({ error }: { error: string | null }) {
 }
 
 /** Highlights the first and last 6 characters so they are easy to compare. */
-export function AddressText({ address }: { address: string }) {
+export function AddressText({ address }: { address?: string }) {
+  if (!address) return null;
   if (address.length <= 14) return <code className="addr">{address}</code>;
   return (
     <code className="addr">
