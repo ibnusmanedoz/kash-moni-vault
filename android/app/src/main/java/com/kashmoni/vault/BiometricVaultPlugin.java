@@ -126,7 +126,7 @@ public class BiometricVaultPlugin extends Plugin {
                                     || code == BiometricPrompt.ERROR_USER_CANCELED
                                     || code == BiometricPrompt.ERROR_CANCELED) {
                                 call.reject("Canceled", "CANCELED");
-                            } else if (code == BiometricPrompt.ERROR_NONE_ENROLLED) {
+                            } else if (code == BiometricPrompt.ERROR_NO_BIOMETRICS) {
                                 // Fingerprints were removed from the phone: the wrapped key is useless now.
                                 forget();
                                 call.reject("No fingerprint is set up on this phone", "NOT_ENROLLED");
