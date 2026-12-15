@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { coinsFor } from '../core/networks';
 import { clearPrefs, loadPrefs, savePrefs, type Prefs } from '../core/prefs';
-import { addressBatch, bookIsCurrent, MAX_RECEIVE_INDEX, extendSession, lock as lockWallet, moreReceiveAddresses, unlock } from '../core/wallet';
+import { addressBatch, BOOK_VERSION, MAX_RECEIVE_INDEX, extendSession, lock as lockWallet, moreReceiveAddresses, unlock } from '../core/wallet';
 import { platform, SESSION_MINUTES, type AddressBook } from '../platform';
 import { ErrorBox, Logo, PasswordField, Screen } from './components';
 import { Onboarding } from './Onboarding';
@@ -38,11 +38,11 @@ export function App() {
       const vault = await platform.loadVault();
       if (!vault) return setPhase('onboarding');
       const s = await platform.loadSession();
-      if (s && bookIsCurrent(s.addresses)) {
+      if (s && s.v === BOOK_VERSION) {
         setAddresses(s.addresses);
         setPhase('unlocked');
       } else {
-        // Session left over from an older version whose address names differ: unlock again.
+        // Session left over from an older version (other book version): unlock again.
         if (s) await platform.clearSession();
         setPhase('locked');
       }
@@ -103,6 +103,7 @@ export function App() {
     return (
       <Unlock
         receiveIndex={prefs.receiveIndex}
+        tonLegacy={prefs.tonLegacy}
         onUnlocked={(a) => {
           setAddresses(a);
           lastActive.current = Date.now();
@@ -227,7 +228,12 @@ function Unlocked(props: {
   );
 }
 
-function Unlock(props: { receiveIndex: Record<string, number>; onUnlocked: (a: AddressBook) => void; onReset: () => void }) {
+function Unlock(props: {
+  receiveIndex: Record<string, number>;
+  tonLegacy: number;
+  onUnlocked: (a: AddressBook) => void;
+  onReset: () => void;
+}) {
   const [pw, setPw] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -237,7 +243,7 @@ function Unlock(props: { receiveIndex: Record<string, number>; onUnlocked: (a: A
     setBusy(true);
     setError(null);
     try {
-      const a = await unlock(pw, props.receiveIndex);
+      const a = await unlock(pw, props.receiveIndex, props.tonLegacy);
       setPw('');
       props.onUnlocked(a);
     } catch (e: any) {

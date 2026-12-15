@@ -8,6 +8,8 @@ export type AddressBook = Record<string, string>;
 
 export interface SessionData {
   until: number; // epoch ms
+  /** Book version that made these addresses (BOOK_VERSION in core/wallet). Older ones are dropped. */
+  v?: number;
   addresses: AddressBook;
 }
 

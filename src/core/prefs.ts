@@ -9,8 +9,13 @@ export interface Prefs {
   shown: string[]; // coin ids the user un-hid (overrides visibleByDefault=false)
   known: Record<string, string[]>; // chain -> addresses sent to before
   backedUp: boolean;
-  /** `${mode}:${chain}` -> current receive index on UTXO chains (BTC, Dash, Kaspa) */
+  /** `${mode}:${chain}` -> current receive index on chains that hand out a fresh address */
   receiveIndex: Record<string, number>;
+  /**
+   * TON: how many old addresses (v0.7.0/v0.7.1 subwallet numbers of account 0, 1..n) were handed
+   * out before TON switched to one account key per address. Kept only so those stay spendable.
+   */
+  tonLegacy: number;
   /** Display currency for fiat equivalents */
   fiat: Fiat;
 }
@@ -25,6 +30,7 @@ export const DEFAULT_PREFS: Prefs = {
   known: {},
   backedUp: false,
   receiveIndex: {},
+  tonLegacy: 0,
   fiat: 'usd',
 };
 
@@ -33,6 +39,16 @@ export function loadPrefs(): Prefs {
     const raw = localStorage.getItem(KEY);
     if (!raw) return { ...DEFAULT_PREFS };
     const p = JSON.parse(raw);
+    const receiveIndex = cleanIndexes(p.receiveIndex);
+    // One-time migration to per-account TON keys: whatever index the old rotation had reached were
+    // subwallet addresses that are now "legacy", and the fresh numbering starts again at account 0.
+    let tonLegacy = cleanLegacy(p.tonLegacy);
+    if (p.tonLegacy === undefined) {
+      // Saved straight away, so later loads read the number instead of working it out again.
+      tonLegacy = Math.min(receiveIndex['mainnet:ton'] ?? 0, MAX_LEGACY);
+      delete receiveIndex['mainnet:ton'];
+      localStorage.setItem(KEY, JSON.stringify({ ...p, receiveIndex, tonLegacy }));
+    }
     return {
       mode: p.mode === 'testnet' ? 'testnet' : 'mainnet',
       tonVersion: p.tonVersion === 'v4' ? 'v4' : 'w5',
@@ -40,7 +56,8 @@ export function loadPrefs(): Prefs {
       shown: Array.isArray(p.shown) ? p.shown.filter((x: unknown) => typeof x === 'string') : [],
       known: typeof p.known === 'object' && p.known ? p.known : {},
       backedUp: !!p.backedUp,
-      receiveIndex: cleanIndexes(p.receiveIndex),
+      receiveIndex,
+      tonLegacy,
       fiat: p.fiat === 'ngn' ? 'ngn' : 'usd',
     };
   } catch {
@@ -50,6 +67,13 @@ export function loadPrefs(): Prefs {
 
 /** Same ceiling as MAX_RECEIVE_INDEX in core/wallet: clamp instead of dropping, so the index never snaps back to 0. */
 const MAX_INDEX = 9999;
+
+/** Same ceiling as MAX_TON_LEGACY in core/wallet: legacy addresses are only ever scanned. */
+const MAX_LEGACY = 50;
+
+function cleanLegacy(v: unknown): number {
+  return Number.isInteger(v) && (v as number) >= 0 ? Math.min(v as number, MAX_LEGACY) : 0;
+}
 
 function cleanIndexes(v: unknown): Record<string, number> {
   const out: Record<string, number> = {};

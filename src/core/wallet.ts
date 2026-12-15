@@ -26,22 +26,38 @@ export function addressBatch(chain: ChainId): number {
 export const MAX_RECEIVE_INDEX = 9999;
 
 export function addressKey(mode: NetworkMode, chain: ChainId, tonVersion: TonWalletVersion, index = 0): string {
-  // TON wallet v5 keeps one address per subwallet number, so it rotates like the UTXO chains.
+  // TON wallet v5 index i is its own account (own key, subwallet 0), so it rotates like the UTXO chains.
   if (chain === 'ton') return tonVersion === 'w5' ? `${mode}:ton:w5:${index}` : `${mode}:ton:v4`;
   if (chain === 'btc' || chain === 'dash' || chain === 'kaspa') return `${mode}:${chain}:${index}`;
   return `${mode}:${chain}`;
 }
 
 /**
- * Derives every public address we may show: both networks, both TON wallet versions, and on UTXO chains
- * receive indexes 0..(current + LOOKAHEAD). `receiveIndex` keys are `${mode}:${chain}`.
+ * TON subwallet addresses handed out by v0.7.0/v0.7.1 (same key, different subwallet number). They
+ * are linked to each other on-chain, so they are not offered any more, only kept spendable.
  */
-export function deriveAllAddresses(seed: Uint8Array, receiveIndex: Record<string, number> = {}): AddressBook {
+export function tonLegacyKey(mode: NetworkMode, subwallet: number): string {
+  return `${mode}:ton:legacy:${subwallet}`;
+}
+
+/** Upper bound for the legacy count, so a tampered prefs file cannot flood TON requests. */
+export const MAX_TON_LEGACY = 50;
+
+/**
+ * Derives every public address we may show: both networks, both TON wallet versions, receive indexes
+ * 0..(current + LOOKAHEAD) on every chain that rotates, and the `tonLegacy` old TON subwallet
+ * addresses (mainnet only) so earlier payments stay spendable. `receiveIndex` keys are `${mode}:${chain}`.
+ */
+export function deriveAllAddresses(
+  seed: Uint8Array,
+  receiveIndex: Record<string, number> = {},
+  tonLegacy = 0,
+): AddressBook {
   const book: AddressBook = {};
   for (const mode of ['mainnet', 'testnet'] as NetworkMode[]) {
     for (const chain of ALL_CHAINS) {
       if (chain === 'ton') {
-        // v4 has a single address; v5 gets one per subwallet number, like the UTXO chains.
+        // v4 has a single address; v5 gets one per account number, like the UTXO chains.
         book[addressKey(mode, chain, 'v4')] = getAdapter(chain, mode, 'v4').deriveAddress(seed);
       }
       const adapter = getAdapter(chain, mode, 'w5');
@@ -52,29 +68,25 @@ export function deriveAllAddresses(seed: Uint8Array, receiveIndex: Record<string
       } else {
         book[addressKey(mode, chain, 'w5')] = adapter.deriveAddress(seed);
       }
+      if (chain === 'ton' && mode === 'mainnet' && adapter.deriveLegacyAddresses && tonLegacy > 0) {
+        const n = Math.min(Math.floor(tonLegacy), MAX_TON_LEGACY);
+        const numbers = Array.from({ length: n }, (_, i) => i + 1);
+        adapter.deriveLegacyAddresses(seed, numbers).forEach((a, i) => (book[tonLegacyKey(mode, numbers[i])] = a));
+      }
     }
   }
   return book;
 }
 
 /**
- * True when an unlocked session's address book was made by this version: it must hold the address
- * every chain shows at receive index 0 on both networks (plus TON v4). TON W5 rotation in v0.7.0
- * renamed its keys, so books kept in the browser session by older builds fail this check: the
- * session is dropped and the vault asks for the password again instead of crashing on a blank screen.
+ * Bumped whenever the same book key starts meaning a different address. Sessions saved by an older
+ * build carry another number and are dropped, so a stale book can never be shown as if it were current.
+ * 2 = v0.7.2: TON W5 index i became TON account i (own key) instead of a subwallet of account 0.
  */
-export function bookIsCurrent(addresses: AddressBook): boolean {
-  for (const mode of ['mainnet', 'testnet'] as NetworkMode[]) {
-    for (const chain of ALL_CHAINS) {
-      if (chain === 'ton' && !addresses[addressKey(mode, chain, 'v4')]) return false;
-      if (!addresses[addressKey(mode, chain, 'w5', 0)]) return false;
-    }
-  }
-  return true;
-}
+export const BOOK_VERSION = 2;
 
 async function startSession(addresses: AddressBook) {
-  await platform.saveSession({ until: Date.now() + SESSION_MINUTES * 60_000, addresses });
+  await platform.saveSession({ until: Date.now() + SESSION_MINUTES * 60_000, v: BOOK_VERSION, addresses });
 }
 
 function checkRange(fromIndex: number, count: number) {
@@ -147,7 +159,11 @@ export async function createWallet(mnemonic: string, password: string): Promise<
   }
 }
 
-export async function unlock(password: string, receiveIndex: Record<string, number>): Promise<AddressBook> {
+export async function unlock(
+  password: string,
+  receiveIndex: Record<string, number>,
+  tonLegacy = 0,
+): Promise<AddressBook> {
   const raw = await platform.loadVault();
   if (!raw) throw new Error('No wallet on this device');
   const { key, mnemonic } = await unlockVault(parseVault(raw), password);
@@ -155,7 +171,7 @@ export async function unlock(password: string, receiveIndex: Record<string, numb
   const seed = mnemonicToSeed(mnemonic);
   try {
     // Re-derived on every unlock, so a tampered cache can never change a receive address.
-    const addresses = deriveAllAddresses(seed, receiveIndex);
+    const addresses = deriveAllAddresses(seed, receiveIndex, tonLegacy);
     await startSession(addresses);
     return addresses;
   } finally {

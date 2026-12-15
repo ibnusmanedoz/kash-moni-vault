@@ -3,7 +3,7 @@ import { coinsFor, nativeSymbol, net } from '../core/networks';
 import { fiatValue, priceOf } from '../core/prices';
 import type { Prefs } from '../core/prefs';
 import type { Coin, SourceAddress } from '../core/types';
-import { addressKey, addressBatch } from '../core/wallet';
+import { addressKey, addressBatch, tonLegacyKey } from '../core/wallet';
 import { getAdapter } from '../chains';
 import type { AddressBook } from '../platform';
 import { AddressText, ErrorBox, ExternalLink, PasswordField, Qr, Screen, copyWithAutoClear } from './components';
@@ -54,6 +54,14 @@ export function sourcesFor(coin: Coin, prefs: Prefs, addresses: AddressBook): So
   for (let i = 0; i <= top; i++) {
     const a = addresses[addressKey(prefs.mode, coin.chain, prefs.tonVersion, i)];
     if (a) out.push({ index: i, address: a });
+  }
+  // TON: old subwallet addresses from v0.7.0/v0.7.1 still hold funds sent there; they are scanned and
+  // spendable, but never shown as a receive address, and named "old address #n" in messages.
+  if (coin.chain === 'ton' && prefs.mode === 'mainnet' && prefs.tonVersion === 'w5') {
+    for (let n = 1; n <= prefs.tonLegacy; n++) {
+      const a = addresses[tonLegacyKey(prefs.mode, n)];
+      if (a) out.push({ index: n, address: a, keyIndex: 0, subwallet: n, label: `old address #${n}` });
+    }
   }
   return out;
 }
@@ -259,7 +267,7 @@ export function CoinView(props: {
         <p className="small muted center">
           Wallet version: {prefs.tonVersion === 'w5' ? 'W5' : 'v4R2'}.
           {prefs.tonVersion === 'w5'
-            ? ' Every address below is the same key on a different W5 subwallet, so one phrase controls them all.'
+            ? ' Every address below is its own account with its own key, derived from your one phrase. On-chain they look like separate wallets: no shared public key, no link between them.'
             : ' v4R2 has a single address - switch to W5 in Settings to hand out a fresh one per payment.'}
         </p>
       )}
@@ -271,6 +279,12 @@ export function CoinView(props: {
           Address #{index}
           {index > 0 && ' · your earlier addresses still work'}
           {spare > 0 ? ` · ${spare} spare` : ''}
+        </p>
+      )}
+      {coin.chain === 'ton' && prefs.mode === 'mainnet' && prefs.tonVersion === 'w5' && prefs.tonLegacy > 0 && (
+        <p className="small muted center">
+          Your old address{prefs.tonLegacy > 1 ? `es #1–#${prefs.tonLegacy}` : ' #1'} from the earlier version{' '}
+          {prefs.tonLegacy > 1 ? 'are' : 'is'} still watched and can still be spent.
         </p>
       )}
       <div className="addr-box">

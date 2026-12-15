@@ -18,6 +18,12 @@ export interface Coin {
 export interface SourceAddress {
   index: number;
   address: string;
+  /** TON only: which account key (m/44'/607'/<keyIndex>') owns this address. Defaults to `index`. */
+  keyIndex?: number;
+  /** TON v5 only: subwallet number of that key. Defaults to 0. Old rotated addresses use index = subwallet. */
+  subwallet?: number;
+  /** How to name this address in messages when it is not a current receive address (e.g. "old address #2"). */
+  label?: string;
 }
 
 export interface SendDraft {
@@ -73,6 +79,8 @@ export interface ChainAdapter {
   deriveAddress(seed: Uint8Array, index?: number): string;
   /** Fast batch derivation of receive indexes (multi-address chains). */
   deriveAddresses?(seed: Uint8Array, indexes: number[]): string[];
+  /** Old addresses (same key, different TON subwallet number) kept only so earlier payments stay spendable. */
+  deriveLegacyAddresses?(seed: Uint8Array, subwallets: number[]): string[];
   validateAddress(address: string): boolean;
   getBalance(coin: Coin, address: string): Promise<bigint>;
   /** UTXO chains: has this address ever received anything? (used to discover addresses after a restore) */

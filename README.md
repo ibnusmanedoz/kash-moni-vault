@@ -62,9 +62,12 @@ they never change what is sent. Testnet coins show no value.
 
 - **Account chains** (EVM, Tron) have one permanent address. Every coin and token on that chain
   uses it, so there is no "new address" button there.
-- **TON wallet W5** hands out a fresh address per payment too, because it is the same key on a
-  different *subwallet* number. TON v4R2 has one permanent address; the version is chosen in
-  Settings (W5 by default).
+- **TON wallet W5** hands out a fresh address per payment, and each one is its own account with its
+  own ed25519 key (path `m/44'/607'/i'`), so on-chain they look like unrelated wallets: no shared
+  public key, nothing to group them by. Your phrase still controls all of them. TON v4R2 has one
+  permanent address; the version is chosen in Settings (W5 by default). Address #1, #2, ... from
+  version 0.7.0/0.7.1 (subwallet numbers of account 0) are no longer offered, but the app still
+  watches them and can spend what is on them ("old address #n").
 - **UTXO chains** (BTC, Dash, Kaspa) can use a fresh address per payment for privacy. Tap
   **New receive address** on the coin screen. Old addresses keep working forever; the balance
   adds them all up; sends can spend from all of them; change returns to address #0. A TON transfer
@@ -176,8 +179,10 @@ Key derivation is checked against values computed by an **independent implementa
 (Python `hashlib` + `bip_utils`) and published specs: BIP-39 official vector, BIP-32 vector 1,
 BIP-84 example address, the well-known ETH address of the `abandon ... about` phrase, TON SLIP-10
 keys, Tron and Dash addresses, and second receive addresses for BTC, Dash and Kaspa. TON W5
-subwallet addresses are checked against `@ton/ton`, and a signed v5 transfer is unpacked to prove
-the wallet id carries the right subwallet number. Tron
+rotated addresses (one account key per index) are checked against `@ton/ton` and a hand-built
+v5r1 contract address, a signed transfer from address #3 is unpacked to prove it is signed by
+account 3's key (and not account 0's), and the old subwallet addresses are pinned so they stay
+recoverable. Tron
 transactions match TronWeb byte for byte. BTC and Dash sends that spend from two receive
 addresses are built and signed offline against a mock API, and each input is checked to carry the
 right key. A test fails if any API host is missing from the CSP or the extension manifest. Kaspa address, sighash and transaction ID are cross-checked against the open-source OKX

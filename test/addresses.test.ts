@@ -109,6 +109,31 @@ describe('receive index in prefs', () => {
     expect(p.receiveIndex['mainnet:dash']).toBe(MAX_RECEIVE_INDEX);
     expect(p.receiveIndex['mainnet:btc']).toBe(7);
   });
+
+  it('moves the old TON rotation index into tonLegacy once and starts TON numbering again at 0', () => {
+    const kv = new Map<string, string>();
+    (globalThis as any).localStorage = {
+      getItem: (k: string) => kv.get(k) ?? null,
+      setItem: (k: string, v: string) => void kv.set(k, v),
+      removeItem: (k: string) => void kv.delete(k),
+    };
+    // A v0.7.1 prefs file: TON had handed out old addresses #1..#3 (subwallets of account 0).
+    kv.set('kmv.prefs.v1', JSON.stringify({ receiveIndex: { 'mainnet:ton': 3, 'mainnet:btc': 2 } }));
+    const first = loadPrefs();
+    expect(first.tonLegacy).toBe(3);
+    expect(first.receiveIndex['mainnet:ton']).toBeUndefined();
+    expect(first.receiveIndex['mainnet:btc']).toBe(2);
+
+    // Saved straight away, so new TON indexes never get counted as old addresses later.
+    kv.set('kmv.prefs.v1', JSON.stringify({ ...JSON.parse(kv.get('kmv.prefs.v1')!), receiveIndex: { 'mainnet:ton': 5 } }));
+    const second = loadPrefs();
+    expect(second.tonLegacy).toBe(3);
+    expect(second.receiveIndex['mainnet:ton']).toBe(5);
+
+    // A fresh install migrates to "no old addresses".
+    kv.delete('kmv.prefs.v1');
+    expect(loadPrefs().tonLegacy).toBe(0);
+  });
 });
 
 describe('moreReceiveAddresses (needs the password)', () => {
