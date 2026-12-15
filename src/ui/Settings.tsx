@@ -1,7 +1,8 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { coinsFor } from '../core/networks';
 import type { Prefs } from '../core/prefs';
-import { changePassword, revealMnemonic, resetWallet } from '../core/wallet';
+import { changePassword, disableFingerprint, enableFingerprint, fingerprintStatus, revealMnemonic, resetWallet } from '../core/wallet';
+import type { BiometricInfo } from '../platform';
 import { checkPasswordStrength } from '../core/vault';
 import { ErrorBox, PasswordField, Screen } from './components';
 
@@ -77,6 +78,8 @@ export function Settings(props: { prefs: Prefs; onChange: (p: Prefs) => void; on
         ))}
       </div>
 
+      <Fingerprint />
+
       <h2>Security</h2>
       <button className="secondary" onClick={() => setPanel('reveal')}>
         Show recovery phrase
@@ -89,6 +92,104 @@ export function Settings(props: { prefs: Prefs; onChange: (p: Prefs) => void; on
       </button>
       <p className="small muted center">KASH MONI VAULT v{__APP_VERSION__} · auto-locks after 5 minutes idle</p>
     </Screen>
+  );
+}
+
+/**
+ * Android only: turns fingerprint unlock + fingerprint sending on or off. The password is asked once,
+ * to prove it is you and to hand the vault key to the Keystore; it is never stored by this screen.
+ */
+function Fingerprint() {
+  const [info, setInfo] = useState<BiometricInfo | null>(null);
+  const [ask, setAsk] = useState(false);
+  const [pw, setPw] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const refresh = () =>
+    fingerprintStatus().then((b) => {
+      setInfo(b);
+      if (!b.ready) setAsk(false);
+    });
+  useEffect(() => {
+    refresh();
+  }, []);
+  // Not offered at all on the extension, the dev server, or phones without fingerprint hardware.
+  if (!info || !info.available) return null;
+  if (!info.enrolled) {
+    return (
+      <>
+        <h2>Fingerprint</h2>
+        <p className="small muted">Add a fingerprint in Android settings to unlock and confirm sends with it here.</p>
+      </>
+    );
+  }
+  const turnOn = async () => {
+    if (!pw || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await enableFingerprint(pw);
+      setPw('');
+      await refresh();
+    } catch (e: any) {
+      if (e?.code !== 'CANCELED') setError(String(e?.message ?? e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const turnOff = async () => {
+    setBusy(true);
+    setError(null);
+    await disableFingerprint();
+    await refresh();
+    setBusy(false);
+  };
+  return (
+    <>
+      <h2>Fingerprint</h2>
+      {info.ready ? (
+        <>
+          <p className="small muted">
+            Fingerprint is on: unlock and sending ask for your fingerprint instead of the password. Your recovery phrase and
+            password change still need the password. Changing the password turns fingerprint off.
+          </p>
+          <button className="secondary" disabled={busy} onClick={turnOff}>
+            Turn off fingerprint unlock
+          </button>
+        </>
+      ) : !ask ? (
+        <>
+          <p className="small muted">
+            Turn on to unlock and confirm sends with your fingerprint. The vault key is kept in this phone's protected
+            Keystore and only released after a fingerprint match; the password keeps working as the fallback.
+          </p>
+          <button className="secondary" onClick={() => setAsk(true)}>
+            Turn on fingerprint unlock
+          </button>
+        </>
+      ) : (
+        <>
+          <PasswordField label="Password" value={pw} onChange={setPw} autoFocus onEnter={turnOn} />
+          <ErrorBox error={error} />
+          <div className="row">
+            <button
+              className="secondary"
+              onClick={() => {
+                setAsk(false);
+                setPw('');
+                setError(null);
+              }}
+            >
+              Cancel
+            </button>
+            <button className="primary" disabled={busy || !pw} onClick={turnOn}>
+              {busy ? 'Waiting for fingerprint...' : 'Continue'}
+            </button>
+          </div>
+          <p className="small muted center">Then confirm with your fingerprint when Android asks.</p>
+        </>
+      )}
+    </>
   );
 }
 

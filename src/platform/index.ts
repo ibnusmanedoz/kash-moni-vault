@@ -13,6 +13,24 @@ export interface SessionData {
   addresses: AddressBook;
 }
 
+export interface BiometricInfo {
+  /** The phone has fingerprint/face hardware (enrolled or not). */
+  available: boolean;
+  /** A fingerprint is enrolled on the phone. */
+  enrolled: boolean;
+  /** A wrapped vault key is stored and can be released after a fingerprint prompt. */
+  ready: boolean;
+}
+
+export interface BiometricGate {
+  status(): Promise<BiometricInfo>;
+  /** data: base64 vault key. Prompts for a fingerprint, then stores it wrapped by the Keystore key. */
+  enroll(data: string): Promise<void>;
+  /** Prompts for a fingerprint and returns { data: base64 vault key }. */
+  retrieve(): Promise<{ data?: string }>;
+  clear(): Promise<void>;
+}
+
 export interface Platform {
   name: 'extension' | 'android' | 'web-dev';
   loadVault(): Promise<string | null>;
@@ -21,6 +39,8 @@ export interface Platform {
   loadSession(): Promise<SessionData | null>;
   saveSession(s: SessionData): Promise<void>;
   clearSession(): Promise<void>;
+  /** Fingerprint gate (Android only): the Keystore holds the vault key behind a biometric prompt. */
+  biometric?: BiometricGate;
   /** Called when the app goes to background for long enough that it should lock. */
   onShouldLock(cb: () => void): void;
   onBack(cb: () => void): void;
@@ -68,6 +88,14 @@ interface KeystoreVaultPlugin {
   clear(): Promise<void>;
 }
 const KeystoreVault = registerPlugin<KeystoreVaultPlugin>('KeystoreVault');
+
+interface BiometricVaultPlugin {
+  status(): Promise<BiometricInfo>;
+  enroll(o: { data: string }): Promise<void>;
+  retrieve(): Promise<{ data?: string }>;
+  clear(): Promise<void>;
+}
+const BiometricVault = registerPlugin<BiometricVaultPlugin>('BiometricVault');
 let memSession: SessionData | null = null;
 
 function requireNative() {
@@ -88,6 +116,12 @@ const android: Platform = {
   },
   async clearVault() {
     await KeystoreVault.clear();
+    // Removing the vault must also remove the fingerprint-wrapped copy of its key.
+    try {
+      await BiometricVault.clear();
+    } catch {
+      /* ignore: nothing stored */
+    }
   },
   async loadSession() {
     if (memSession && memSession.until < Date.now()) memSession = null;
@@ -98,6 +132,24 @@ const android: Platform = {
   },
   async clearSession() {
     memSession = null;
+  },
+  biometric: {
+    status: async () => {
+      requireNative();
+      return BiometricVault.status();
+    },
+    enroll: async (data) => {
+      requireNative();
+      await BiometricVault.enroll({ data });
+    },
+    retrieve: async () => {
+      requireNative();
+      return BiometricVault.retrieve();
+    },
+    clear: async () => {
+      requireNative();
+      await BiometricVault.clear();
+    },
   },
   onShouldLock(cb) {
     let pausedAt = 0;

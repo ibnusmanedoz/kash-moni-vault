@@ -3,7 +3,7 @@ import { coinsFor, nativeSymbol, net } from '../core/networks';
 import { fiatValue, priceOf } from '../core/prices';
 import type { Prefs } from '../core/prefs';
 import type { Coin, SourceAddress } from '../core/types';
-import { addressKey, addressBatch, tonLegacyKey } from '../core/wallet';
+import { addressKey, addressBatch, fingerprintStatus, tonLegacyKey } from '../core/wallet';
 import { getAdapter } from '../chains';
 import type { AddressBook } from '../platform';
 import { AddressText, ErrorBox, ExternalLink, PasswordField, Qr, Screen, copyWithAutoClear } from './components';
@@ -216,8 +216,8 @@ export function CoinView(props: {
   onBack: () => void;
   onSend: () => void;
   onNewAddress: () => void;
-  /** Derives more receive addresses with the password; resolves once they are in the address book. */
-  onMoreAddresses: (password: string) => Promise<void>;
+  /** Derives more receive addresses (password, or null = fingerprint prompt on Android); resolves once they are in the book. */
+  onMoreAddresses: (password: string | null) => Promise<void>;
 }) {
   const { coin, prefs } = props;
   const adapter = getAdapter(coin.chain, prefs.mode, prefs.tonVersion);
@@ -229,17 +229,29 @@ export function CoinView(props: {
   const [pw, setPw] = useState('');
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  /** Android: fingerprint prompt can stand in for the password. */
+  const [bioReady, setBioReady] = useState(false);
+  useEffect(() => {
+    let live = true;
+    fingerprintStatus().then((b) => live && setBioReady(b.ready));
+    return () => {
+      live = false;
+    };
+  }, [askPw]);
   const network = net(prefs.mode, coin.chain).label;
   const spare = adapter.multiAddress ? spareAddresses(coin, prefs, props.addresses) : 0;
-  const submitPw = async () => {
-    if (!pw || busy) return;
+  /** password: the typed password, or null to ask for a fingerprint. */
+  const submitPw = async (password: string | null) => {
+    if (busy || (password !== null && !password)) return;
     setBusy(true);
     setErr(null);
     try {
-      await props.onMoreAddresses(pw);
+      await props.onMoreAddresses(password);
       setPw('');
       setAskPw(false);
     } catch (e: any) {
+      if (e?.code === 'CANCELED') return;
+      if (e?.code === 'KEY_INVALID') fingerprintStatus().then((b) => setBioReady(b.ready));
       setErr(String(e?.message ?? e));
     } finally {
       setBusy(false);
@@ -322,7 +334,7 @@ export function CoinView(props: {
             That was the last spare address. Enter your password once and the vault makes {addressBatch(coin.chain)} more from your
             recovery phrase - then tap "New receive address" as often as you like.
           </p>
-          <PasswordField label="Password" value={pw} onChange={setPw} autoFocus onEnter={submitPw} />
+          <PasswordField label="Password" value={pw} onChange={setPw} autoFocus onEnter={() => submitPw(pw)} />
           <ErrorBox error={err} />
           <div className="row">
             <button
@@ -335,10 +347,15 @@ export function CoinView(props: {
             >
               Cancel
             </button>
-            <button className="primary" disabled={busy || !pw} onClick={submitPw}>
+            <button className="primary" disabled={busy || !pw} onClick={() => submitPw(pw)}>
               {busy ? 'Making addresses...' : `Make ${addressBatch(coin.chain)} more`}
             </button>
           </div>
+          {bioReady && (
+            <button className="secondary" disabled={busy} onClick={() => submitPw(null)}>
+              {busy ? 'Making addresses...' : 'Use fingerprint instead'}
+            </button>
+          )}
         </>
       )}
       {!adapter.multiAddress && !coin.contract && (

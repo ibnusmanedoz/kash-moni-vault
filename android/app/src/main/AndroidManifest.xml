@@ -43,5 +43,7 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Camera: only to scan a receiver's QR code on the send screen. Asked for the first time you tap Scan. -->
     <uses-permission android:name="android.permission.CAMERA" />
+    <!-- Fingerprint/face: used as a gate for the Keystore-held vault key (unlock + send confirmation). -->
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
 </manifest>

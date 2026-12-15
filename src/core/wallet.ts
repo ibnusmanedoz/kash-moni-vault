@@ -1,9 +1,9 @@
 // SECURITY-REVIEW: glue between vault, seed and adapters. The seed exists only inside these functions.
 import { mnemonicToSeed } from './keys';
-import { wipe } from './bytes';
-import { createVault, parseVault, unlockVault } from './vault';
+import { fromBase64, toBase64, wipe } from './bytes';
+import { createVault, decryptWithKey, parseVault, unlockVault } from './vault';
 import { getAdapter, ALL_CHAINS } from '../chains';
-import { platform, SESSION_MINUTES, type AddressBook } from '../platform';
+import { platform, SESSION_MINUTES, type AddressBook, type BiometricInfo } from '../platform';
 import type { ChainId, NetworkMode, TonWalletVersion } from './types';
 
 /** Addresses derived beyond the current receive index, so "New address" works without the password. */
@@ -145,6 +145,21 @@ export async function moreReceiveAddresses(
   });
 }
 
+/** Android fingerprint version of moreReceiveAddresses(): asks for a fingerprint instead of the password. */
+export async function moreReceiveAddressesWithFingerprint(
+  mode: NetworkMode,
+  chain: ChainId,
+  fromIndex: number,
+  count: number,
+  book: AddressBook,
+): Promise<AddressBook> {
+  return withSeedByFingerprint(async (seed) => {
+    const next = addToBook(book, mode, chain, fromIndex, deriveReceiveRange(seed, mode, chain, fromIndex, count));
+    await startSession(next);
+    return next;
+  });
+}
+
 export async function createWallet(mnemonic: string, password: string): Promise<AddressBook> {
   const { vault, key } = await createVault(mnemonic, password);
   wipe(key);
@@ -152,6 +167,19 @@ export async function createWallet(mnemonic: string, password: string): Promise<
   try {
     const addresses = deriveAllAddresses(seed);
     await platform.saveVault(JSON.stringify(vault));
+    await startSession(addresses);
+    return addresses;
+  } finally {
+    wipe(seed);
+  }
+}
+
+/** Derives the full book from the mnemonic, saves the session and returns it. The seed is wiped here. */
+async function openSessionOf(mnemonic: string, receiveIndex: Record<string, number>, tonLegacy: number): Promise<AddressBook> {
+  const seed = mnemonicToSeed(mnemonic);
+  try {
+    // Re-derived on every unlock, so a tampered cache can never change a receive address.
+    const addresses = deriveAllAddresses(seed, receiveIndex, tonLegacy);
     await startSession(addresses);
     return addresses;
   } finally {
@@ -168,12 +196,87 @@ export async function unlock(
   if (!raw) throw new Error('No wallet on this device');
   const { key, mnemonic } = await unlockVault(parseVault(raw), password);
   wipe(key);
+  return openSessionOf(mnemonic, receiveIndex, tonLegacy);
+}
+
+// ---------- Fingerprint gate (Android only) ----------
+// SECURITY-REVIEW: the vault key (Argon2id output) is wrapped by an AES-GCM key in the Android Keystore that
+// needs a fresh fingerprint match for every use. Nothing here touches the seed: the released key decrypts
+// the vault exactly like the password-derived key does.
+
+/** Whether fingerprint unlock/signing can be used, and whether it is set up. */
+export async function fingerprintStatus(): Promise<BiometricInfo> {
+  const bio = platform.biometric;
+  if (!bio) return { available: false, enrolled: false, ready: false };
+  try {
+    return await bio.status();
+  } catch {
+    return { available: false, enrolled: false, ready: false };
+  }
+}
+
+/** Turns fingerprint unlock + fingerprint signing on. Needs the password once, to validate it and get the vault key. */
+export async function enableFingerprint(password: string): Promise<void> {
+  const bio = platform.biometric;
+  if (!bio) throw new Error('Fingerprint unlock is only available in the Android app');
+  const raw = await platform.loadVault();
+  if (!raw) throw new Error('No wallet on this device');
+  const { key } = await unlockVault(parseVault(raw), password);
+  try {
+    await bio.enroll(toBase64(key));
+  } finally {
+    wipe(key);
+  }
+}
+
+/** Forgets the fingerprint-wrapped vault key. The password keeps working. */
+export async function disableFingerprint(): Promise<void> {
+  try {
+    await platform.biometric?.clear();
+  } catch {
+    /* not set up */
+  }
+}
+
+/** The vault key, released by the Keystore only after a fingerprint prompt. Caller must wipe() it. */
+async function fingerprintKey(): Promise<Uint8Array> {
+  const bio = platform.biometric;
+  if (!bio) throw new Error('Fingerprint unlock is only available in the Android app');
+  const r = await bio.retrieve();
+  if (!r.data) throw new Error('Fingerprint unlock is not set up');
+  return fromBase64(r.data);
+}
+
+async function mnemonicWithFingerprint(): Promise<string> {
+  const raw = await platform.loadVault();
+  if (!raw) throw new Error('No wallet on this device');
+  const key = await fingerprintKey();
+  try {
+    return await decryptWithKey(parseVault(raw), key);
+  } catch {
+    // The stored key no longer opens this vault: forget it and fall back to the password for good.
+    await disableFingerprint();
+    throw new Error('Fingerprint unlock is out of date. Unlock with your password, then turn fingerprint on again in Settings.');
+  } finally {
+    wipe(key);
+  }
+}
+
+/** Fingerprint login: same result as unlock(), without typing the password. */
+export async function unlockWithFingerprint(
+  receiveIndex: Record<string, number>,
+  tonLegacy = 0,
+): Promise<AddressBook> {
+  const mnemonic = await mnemonicWithFingerprint();
+  return openSessionOf(mnemonic, receiveIndex, tonLegacy);
+}
+
+/** Runs fn with the seed after a fingerprint prompt (Android). The seed is wiped afterwards. */
+export async function withSeedByFingerprint<T>(fn: (seed: Uint8Array) => Promise<T>): Promise<T> {
+  const mnemonic = await mnemonicWithFingerprint();
   const seed = mnemonicToSeed(mnemonic);
   try {
-    // Re-derived on every unlock, so a tampered cache can never change a receive address.
-    const addresses = deriveAllAddresses(seed, receiveIndex, tonLegacy);
-    await startSession(addresses);
-    return addresses;
+    return await fn(seed);
   } finally {
     wipe(seed);
   }
@@ -206,6 +309,8 @@ export async function changePassword(oldPassword: string, newPassword: string): 
   const { vault, key } = await createVault(mnemonic, newPassword);
   wipe(key);
   await platform.saveVault(JSON.stringify(vault));
+  // The vault has a new key, so the fingerprint-wrapped old key (if any) is now useless.
+  await disableFingerprint();
 }
 
 export async function extendSession(addresses: AddressBook) {

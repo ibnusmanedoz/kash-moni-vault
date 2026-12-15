@@ -15,7 +15,7 @@ Read README.md first. Change only what you are asked to change.
 7. Network requests go only to hosts in `src/core/networks.ts`. Changing a host means updating the CSP in `index.html` and `extension/manifest.json` too (a test enforces this). No analytics or telemetry.
 11. Never accept a transaction built by an API for signing. Build it on the device and read the preview back from it.
 8. The confirm screen is built from the prepared (unsigned) transaction, and `Send.tsx` must keep the check that it matches the user's input.
-9. Every send passes the checks in `src/core/safety.ts` and requires the password.
+9. Every send passes the checks in `src/core/safety.ts` and requires the password again (or, in the Android app, the fingerprint prompt that releases the vault key from the BiometricVault Keystore plugin: `withSeedByFingerprint()`). Showing the recovery phrase and changing the password always need the password itself.
 10. Receive addresses are re-derived from the seed at unlock. Never read them from localStorage.
 11. Extra receive addresses come only from `moreReceiveAddresses()` in `core/wallet.ts` (password -> `withSeed` -> adapter), and live in the unlocked session. `receiveIndex` in prefs is just a counter; changing it must never silently move a user back to an address they already gave out.
 

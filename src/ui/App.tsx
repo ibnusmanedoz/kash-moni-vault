@@ -1,8 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { coinsFor } from '../core/networks';
 import { clearPrefs, loadPrefs, savePrefs, type Prefs } from '../core/prefs';
-import { addressBatch, BOOK_VERSION, MAX_RECEIVE_INDEX, extendSession, lock as lockWallet, moreReceiveAddresses, unlock } from '../core/wallet';
-import { platform, SESSION_MINUTES, type AddressBook } from '../platform';
+import {
+  addressBatch,
+  BOOK_VERSION,
+  MAX_RECEIVE_INDEX,
+  extendSession,
+  fingerprintStatus,
+  lock as lockWallet,
+  moreReceiveAddresses,
+  moreReceiveAddressesWithFingerprint,
+  unlock,
+  unlockWithFingerprint,
+} from '../core/wallet';
+import { platform, SESSION_MINUTES, type AddressBook, type BiometricInfo } from '../platform';
 import { ErrorBox, Logo, PasswordField, Screen } from './components';
 import { Onboarding } from './Onboarding';
 import { Send } from './Send';
@@ -183,12 +194,15 @@ function Unlocked(props: {
           const next = Math.min((prefs.receiveIndex[key] ?? 0) + 1, MAX_RECEIVE_INDEX);
           props.setPrefs({ ...prefs, receiveIndex: { ...prefs.receiveIndex, [key]: next } });
         }}
-        onMoreAddresses={async (password: string) => {
+        onMoreAddresses={async (password: string | null) => {
           const key = `${prefs.mode}:${coin.chain}`;
           const batch = addressBatch(coin.chain);
           const from = Math.min((prefs.receiveIndex[key] ?? 0) + 1, MAX_RECEIVE_INDEX - batch);
-          // Derives fresh addresses from the seed (password), keeps them in the session, then shows the first new one.
-          const book = await moreReceiveAddresses(password, prefs.mode, coin.chain, from, batch, addresses);
+          // Derives fresh addresses from the seed (password, or null = fingerprint prompt), keeps them in the session,
+          // then shows the first new one.
+          const book = password
+            ? await moreReceiveAddresses(password, prefs.mode, coin.chain, from, batch, addresses)
+            : await moreReceiveAddressesWithFingerprint(prefs.mode, coin.chain, from, batch, addresses);
           props.setAddresses(book);
           props.setPrefs({ ...prefs, receiveIndex: { ...prefs.receiveIndex, [key]: from } });
           refreshBalances();
@@ -238,6 +252,30 @@ function Unlock(props: {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
+  const [bio, setBio] = useState<BiometricInfo | null>(null);
+  useEffect(() => {
+    let live = true;
+    fingerprintStatus().then((b) => live && setBio(b));
+    return () => {
+      live = false;
+    };
+  }, []);
+  const submitFingerprint = async () => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const a = await unlockWithFingerprint(props.receiveIndex, props.tonLegacy);
+      setPw('');
+      props.onUnlocked(a);
+    } catch (e: any) {
+      if (e?.code !== 'CANCELED') setError(e.message);
+      // The wrapped key may be gone now (fingerprint changed, vault re-keyed): refresh the button state.
+      fingerprintStatus().then(setBio);
+    } finally {
+      setBusy(false);
+    }
+  };
   const submit = async () => {
     if (!pw || busy) return;
     setBusy(true);
@@ -258,11 +296,22 @@ function Unlock(props: {
         <Logo size={72} />
         <h1 className="brand">KASH MONI VAULT</h1>
       </div>
-      <PasswordField label="Password" value={pw} onChange={setPw} autoFocus onEnter={submit} />
+      <PasswordField
+        label="Password"
+        value={pw}
+        onChange={setPw}
+        autoFocus={!bio?.ready}
+        onEnter={submit}
+      />
       <ErrorBox error={error} />
       <button className="primary" disabled={busy || !pw} onClick={submit}>
         {busy ? 'Unlocking...' : 'Unlock'}
       </button>
+      {bio?.ready && (
+        <button className="secondary" disabled={busy} onClick={submitFingerprint}>
+          Unlock with fingerprint
+        </button>
+      )}
       {!confirmReset ? (
         <button className="link center" onClick={() => setConfirmReset(true)}>
           Forgot password?

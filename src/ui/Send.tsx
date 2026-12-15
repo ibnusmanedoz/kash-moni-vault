@@ -1,11 +1,11 @@
 // SECURITY-REVIEW: send flow. Sign is enabled only after every check passes and every warning is acknowledged.
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { getAdapter } from '../chains';
 import { checkSend } from '../core/safety';
 import { net } from '../core/networks';
 import type { Prefs } from '../core/prefs';
 import type { Coin, Prepared, SendDraft, SourceAddress } from '../core/types';
-import { withSeed } from '../core/wallet';
+import { fingerprintStatus, withSeed, withSeedByFingerprint } from '../core/wallet';
 import { AddressText, ErrorBox, ExternalLink, PasswordField, Screen } from './components';
 import { fmt, parseAmount } from './format';
 import { FiatText, nativeCoinOf } from './fiat';
@@ -47,6 +47,15 @@ export function Send(props: {
   const [max, setMax] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [scanNote, setScanNote] = useState<string | null>(null);
+  /** Android: fingerprint unlock/signing is set up. */
+  const [bioReady, setBioReady] = useState(false);
+  useEffect(() => {
+    let live = true;
+    fingerprintStatus().then((b) => live && setBioReady(b.ready));
+    return () => {
+      live = false;
+    };
+  }, []);
 
   /** Fills the form from a scanned QR. Nothing is sent; Review runs every check as usual. */
   const applyScan = (text: string) => {
@@ -129,17 +138,26 @@ export function Send(props: {
     }
   };
 
-  const sign = async () => {
+  /** Signs with the password, or (useFingerprint) with the vault key the Keystore releases after a fingerprint prompt. */
+  const sign = async (useFingerprint = false) => {
     if (!prepared) return;
     setError(null);
     setStep('sending');
     try {
-      const hash = await withSeed(password, (seed) => adapter.signAndBroadcast(prepared, seed));
+      const hash = useFingerprint
+        ? await withSeedByFingerprint((seed) => adapter.signAndBroadcast(prepared, seed))
+        : await withSeed(password, (seed) => adapter.signAndBroadcast(prepared, seed));
       setPassword('');
       setResult(hash);
       props.onSent(coin.chain, prepared.preview.to);
       setStep('done');
     } catch (e: any) {
+      // A cancelled fingerprint prompt is not a failed send: stay on the confirmation screen quietly.
+      if (e?.code === 'CANCELED') {
+        setStep('confirm');
+        return;
+      }
+      fingerprintStatus().then((b) => setBioReady(b.ready));
       setError(e?.shortMessage ?? e?.message ?? 'Sending failed');
       setStep('confirm');
     }
@@ -222,10 +240,18 @@ export function Send(props: {
           </label>
         ))}
         <PasswordField label="Password to sign" value={password} onChange={setPassword} onEnter={() => allAcked && password && sign()} />
+        {bioReady && (
+          <p className="small muted center">Or confirm with your fingerprint instead of the password.</p>
+        )}
         <ErrorBox error={error} />
-        <button className="primary danger-btn" disabled={!allAcked || !password || step === 'sending'} onClick={sign}>
+        <button className="primary danger-btn" disabled={!allAcked || !password || step === 'sending'} onClick={() => sign()}>
           {step === 'sending' ? 'Signing and sending...' : 'Sign and send'}
         </button>
+        {bioReady && (
+          <button className="secondary danger-btn" disabled={!allAcked || step === 'sending'} onClick={() => sign(true)}>
+            {step === 'sending' ? 'Signing and sending...' : 'Sign and send with fingerprint'}
+          </button>
+        )}
         <p className="small muted center">Sent transactions cannot be reversed.</p>
       </Screen>
     );

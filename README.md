@@ -158,7 +158,14 @@ Pin it from the puzzle icon. To update, replace the folder contents and click th
   `chrome.storage.session` (memory only, holds public addresses, never keys). No content scripts,
   so websites cannot see or talk to the wallet. Strict CSP: no remote code, network only to the
   listed API hosts.
-- **Every send asks for the password again.** The seed is decrypted only for that signature,
+- **Fingerprint (Android only):** Settings > Fingerprint > Turn on asks for your password once, then
+  the vault key is wrapped by an AES-256-GCM Android Keystore key that needs a fingerprint match for
+  every use (`BiometricVaultPlugin.java`, `androidx.biometric`). With it on, the unlock screen and the
+  send confirmation offer a fingerprint instead of the password, and **Get more receive addresses**
+  can use it too. Showing the recovery phrase and changing the password always need the password;
+  changing the password turns fingerprint off. A new fingerprint enrolled on the phone invalidates the
+  Keystore key, so fingerprint stops working until you turn it on again (the password is the fallback).
+- **Every send asks for the password again** (or the fingerprint, see above). The seed is decrypted only for that signature,
   then wiped. Addresses are re-derived from the seed at every unlock, so a tampered cache cannot
   swap your receive address.
 - **Tron transactions are built on the device** (protobuf encoder checked byte-for-byte against
@@ -194,7 +201,7 @@ KDF parameters.
 
 - **Not professionally audited.** It is careful, tested code, but treat it as new software.
   Keep large holdings on a hardware wallet.
-- No biometric unlock yet (password only).
+- Biometric unlock exists on Android only (fingerprint/face through Android's BiometricPrompt); the extension is password-only.
 - One address per chain, except a fresh one on request for BTC, Dash, Kaspa and TON W5 (like Trust
   Wallet's account chains, plus rotation).
 - History opens in the block explorer instead of inside the app.
@@ -238,7 +245,7 @@ src/core/      seed, derivation, vault, networks, safety checks, prefs
 src/chains/    evm.ts, utxo.ts (BTC + Dash), tron.ts (+ tronCore.ts), ton.ts, kaspa.ts (+ kaspaCore.ts)
 src/platform/  extension / android / dev storage
 src/ui/        React screens
-android/       Capacitor project + KeystoreVaultPlugin.java
+android/       Capacitor project + KeystoreVaultPlugin.java (device-bound vault wrap) + BiometricVaultPlugin.java (fingerprint gate)
 extension/     manifest + icons
 test/          vectors and signing tests
 ```
