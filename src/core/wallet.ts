@@ -9,6 +9,12 @@ import type { ChainId, NetworkMode, TonWalletVersion } from './types';
 /** Addresses derived beyond the current receive index, so "New address" works without the password. */
 export const LOOKAHEAD = 10;
 
+/** Addresses one "Get more addresses" tap derives, so the password is rarely needed. */
+export const ADDRESS_BATCH = 20;
+
+/** Highest receive index we index into prefs; keeps a runaway counter from growing without bound. */
+export const MAX_RECEIVE_INDEX = 9999;
+
 export function addressKey(mode: NetworkMode, chain: ChainId, tonVersion: TonWalletVersion, index = 0): string {
   if (chain === 'ton') return `${mode}:ton:${tonVersion}`;
   if (chain === 'btc' || chain === 'dash' || chain === 'kaspa') return `${mode}:${chain}:${index}`;
@@ -42,6 +48,62 @@ export function deriveAllAddresses(seed: Uint8Array, receiveIndex: Record<string
 
 async function startSession(addresses: AddressBook) {
   await platform.saveSession({ until: Date.now() + SESSION_MINUTES * 60_000, addresses });
+}
+
+function checkRange(fromIndex: number, count: number) {
+  if (!Number.isInteger(fromIndex) || fromIndex < 0 || fromIndex > MAX_RECEIVE_INDEX) throw new Error('Bad address index');
+  if (!Number.isInteger(count) || count < 1 || count > 100) throw new Error('Bad address count');
+  if (fromIndex + count - 1 > MAX_RECEIVE_INDEX) throw new Error('Bad address count');
+}
+
+/** Copies the book and adds addresses for indexes `fromIndex..fromIndex + list.length - 1`. */
+export function addToBook(
+  book: AddressBook,
+  mode: NetworkMode,
+  chain: ChainId,
+  fromIndex: number,
+  list: readonly string[],
+): AddressBook {
+  const next: AddressBook = { ...book };
+  list.forEach((address, i) => (next[addressKey(mode, chain, 'w5', fromIndex + i)] = address));
+  return next;
+}
+
+/**
+ * SECURITY-REVIEW: derives UTXO receive addresses past the unlock-time lookahead, on demand.
+ * The seed is only ever inside withSeed() and is wiped when it returns.
+ */
+export function deriveReceiveRange(
+  seed: Uint8Array,
+  mode: NetworkMode,
+  chain: ChainId,
+  fromIndex: number,
+  count: number,
+): string[] {
+  const adapter = getAdapter(chain, mode, 'w5');
+  if (!adapter.multiAddress || !adapter.deriveAddresses) throw new Error('This chain uses one permanent address');
+  checkRange(fromIndex, count);
+  return adapter.deriveAddresses(seed, Array.from({ length: count }, (_, i) => fromIndex + i));
+}
+
+/**
+ * "Change address now": derives `count` fresh receive addresses starting at `fromIndex` and keeps them
+ * in the unlocked session, so later taps need no password. Requires the password because the addresses
+ * must come from the seed, never from storage.
+ */
+export async function moreReceiveAddresses(
+  password: string,
+  mode: NetworkMode,
+  chain: ChainId,
+  fromIndex: number,
+  count: number,
+  book: AddressBook,
+): Promise<AddressBook> {
+  return withSeed(password, async (seed) => {
+    const next = addToBook(book, mode, chain, fromIndex, deriveReceiveRange(seed, mode, chain, fromIndex, count));
+    await startSession(next);
+    return next;
+  });
 }
 
 export async function createWallet(mnemonic: string, password: string): Promise<AddressBook> {

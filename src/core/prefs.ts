@@ -48,10 +48,13 @@ export function loadPrefs(): Prefs {
   }
 }
 
+/** Same ceiling as MAX_RECEIVE_INDEX in core/wallet: clamp instead of dropping, so the index never snaps back to 0. */
+const MAX_INDEX = 9999;
+
 function cleanIndexes(v: unknown): Record<string, number> {
   const out: Record<string, number> = {};
   if (v && typeof v === 'object') {
-    for (const [k, n] of Object.entries(v)) if (Number.isInteger(n) && (n as number) >= 0 && (n as number) < 10000) out[k] = n as number;
+    for (const [k, n] of Object.entries(v)) if (Number.isInteger(n) && (n as number) >= 0) out[k] = Math.min(n as number, MAX_INDEX);
   }
   return out;
 }

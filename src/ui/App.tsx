@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { coinsFor } from '../core/networks';
 import { clearPrefs, loadPrefs, savePrefs, type Prefs } from '../core/prefs';
-import { extendSession, lock as lockWallet, unlock } from '../core/wallet';
+import { ADDRESS_BATCH, MAX_RECEIVE_INDEX, extendSession, lock as lockWallet, moreReceiveAddresses, unlock } from '../core/wallet';
 import { platform, SESSION_MINUTES, type AddressBook } from '../platform';
 import { ErrorBox, Logo, PasswordField, Screen } from './components';
 import { Onboarding } from './Onboarding';
@@ -118,6 +118,7 @@ export function App() {
       prefs={prefs}
       setPrefs={setPrefs}
       addresses={addresses}
+      setAddresses={setAddresses}
       route={route}
       setRoute={setRoute}
       onLock={doLock}
@@ -136,6 +137,7 @@ function Unlocked(props: {
   prefs: Prefs;
   setPrefs: (p: Prefs) => void;
   addresses: AddressBook;
+  setAddresses: (a: AddressBook) => void;
   route: Route;
   setRoute: (r: Route) => void;
   onLock: () => void;
@@ -173,7 +175,17 @@ function Unlocked(props: {
         onSend={() => setRoute({ name: 'send', id: coin.id })}
         onNewAddress={() => {
           const key = `${prefs.mode}:${coin.chain}`;
-          props.setPrefs({ ...prefs, receiveIndex: { ...prefs.receiveIndex, [key]: (prefs.receiveIndex[key] ?? 0) + 1 } });
+          const next = Math.min((prefs.receiveIndex[key] ?? 0) + 1, MAX_RECEIVE_INDEX);
+          props.setPrefs({ ...prefs, receiveIndex: { ...prefs.receiveIndex, [key]: next } });
+        }}
+        onMoreAddresses={async (password: string) => {
+          const key = `${prefs.mode}:${coin.chain}`;
+          const from = Math.min((prefs.receiveIndex[key] ?? 0) + 1, MAX_RECEIVE_INDEX - ADDRESS_BATCH);
+          // Derives fresh addresses from the seed (password), keeps them in the session, then shows the first new one.
+          const book = await moreReceiveAddresses(password, prefs.mode, coin.chain, from, ADDRESS_BATCH, addresses);
+          props.setAddresses(book);
+          props.setPrefs({ ...prefs, receiveIndex: { ...prefs.receiveIndex, [key]: from } });
+          refreshBalances();
         }}
       />
     );

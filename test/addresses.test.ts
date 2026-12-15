@@ -1,0 +1,134 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { mnemonicToSeed } from '../src/core/keys';
+import { createVault } from '../src/core/vault';
+import { getAdapter } from '../src/chains';
+import { LOOKAHEAD, MAX_RECEIVE_INDEX, addToBook, addressKey, deriveAllAddresses, deriveReceiveRange, moreReceiveAddresses } from '../src/core/wallet';
+import { loadPrefs } from '../src/core/prefs';
+import { TEST_MNEMONIC } from './fixtures';
+
+const store = vi.hoisted(() => ({ vault: null as string | null, session: null as { until: number; addresses: Record<string, string> } | null }));
+
+vi.mock('../src/platform', () => ({
+  SESSION_MINUTES: 5,
+  platform: {
+    name: 'web-dev',
+    loadVault: async () => store.vault,
+    saveVault: async (j: string) => {
+      store.vault = j;
+    },
+    clearVault: async () => {
+      store.vault = null;
+    },
+    loadSession: async () => store.session,
+    saveSession: async (s: { until: number; addresses: Record<string, string> }) => {
+      store.session = s;
+    },
+    clearSession: async () => {
+      store.session = null;
+    },
+    onShouldLock: () => {},
+    onBack: () => {},
+  },
+}));
+
+const PASSWORD = 'correct horse battery staple';
+const seed = mnemonicToSeed(TEST_MNEMONIC);
+const A = (c: Parameters<typeof getAdapter>[0], mode: 'mainnet' | 'testnet' = 'mainnet') => getAdapter(c, mode, 'w5');
+
+// Fast KDF: these tests exercise address derivation, not the KDF cost.
+const WEAK_KDF = { alg: 'argon2id' as const, m: 8, t: 1, p: 1 };
+
+describe('deriving fresh receive addresses on demand', () => {
+  it('derives the next indexes without any lookahead pool', () => {
+    const from = LOOKAHEAD * 3 + 7; // far past what an unlock ever derived
+    const list = deriveReceiveRange(seed, 'mainnet', 'dash', from, 4);
+    expect(list).toEqual([0, 1, 2, 3].map((i) => A('dash').deriveAddress(seed, from + i)));
+    expect(new Set(list).size).toBe(4);
+  });
+
+  it('agrees with the addresses derived at unlock for the same indexes', () => {
+    const book = deriveAllAddresses(seed, { 'mainnet:dash': 6 });
+    const list = deriveReceiveRange(seed, 'mainnet', 'dash', 4, 4);
+    list.forEach((a, i) => expect(a).toBe(book[addressKey('mainnet', 'dash', 'w5', 4 + i)]));
+  });
+
+  it('works the same for BTC and Kaspa, and keeps testnet separate', () => {
+    expect(deriveReceiveRange(seed, 'mainnet', 'btc', 25, 2)).toEqual([25, 26].map((i) => A('btc').deriveAddress(seed, i)));
+    expect(deriveReceiveRange(seed, 'mainnet', 'kaspa', 25, 2)).toEqual([25, 26].map((i) => A('kaspa').deriveAddress(seed, i)));
+    const main = deriveReceiveRange(seed, 'mainnet', 'dash', 0, 1)[0];
+    const test = deriveReceiveRange(seed, 'testnet', 'dash', 0, 1)[0];
+    expect(test).not.toBe(main);
+  });
+
+  it('refuses chains that only ever have one address', () => {
+    for (const chain of ['tron', 'ton', 'eth', 'bsc', 'polygon', 'arbitrum'] as const) {
+      expect(() => deriveReceiveRange(seed, 'mainnet', chain, 1, 2)).toThrow(/one permanent address/);
+    }
+  });
+
+  it('refuses nonsensical ranges instead of deriving junk', () => {
+    expect(() => deriveReceiveRange(seed, 'mainnet', 'dash', -1, 2)).toThrow();
+    expect(() => deriveReceiveRange(seed, 'mainnet', 'dash', 1.5, 2)).toThrow();
+    expect(() => deriveReceiveRange(seed, 'mainnet', 'dash', 0, 0)).toThrow();
+    expect(() => deriveReceiveRange(seed, 'mainnet', 'dash', 0, 101)).toThrow();
+    expect(() => deriveReceiveRange(seed, 'mainnet', 'dash', 0, -3)).toThrow();
+  });
+
+  it('merges into the address book without touching the old one', () => {
+    const before = { [addressKey('mainnet', 'dash', 'w5', 0)]: 'Xold0' };
+    const after = addToBook(before, 'mainnet', 'dash', 1, ['Xnew1', 'Xnew2']);
+    expect(after[addressKey('mainnet', 'dash', 'w5', 0)]).toBe('Xold0');
+    expect(after[addressKey('mainnet', 'dash', 'w5', 1)]).toBe('Xnew1');
+    expect(after[addressKey('mainnet', 'dash', 'w5', 2)]).toBe('Xnew2');
+    expect(Object.keys(before)).toEqual([addressKey('mainnet', 'dash', 'w5', 0)]);
+  });
+});
+
+describe('receive index in prefs', () => {
+  it('clamps a runaway index instead of dropping it (so the screen never jumps back to an old address)', () => {
+    const kv = new Map<string, string>();
+    (globalThis as any).localStorage = {
+      getItem: (k: string) => kv.get(k) ?? null,
+      setItem: (k: string, v: string) => void kv.set(k, v),
+      removeItem: (k: string) => void kv.delete(k),
+    };
+    kv.set('kmv.prefs.v1', JSON.stringify({ receiveIndex: { 'mainnet:dash': 12345, 'mainnet:btc': 7 } }));
+    const p = loadPrefs();
+    expect(p.receiveIndex['mainnet:dash']).toBe(MAX_RECEIVE_INDEX);
+    expect(p.receiveIndex['mainnet:btc']).toBe(7);
+  });
+});
+
+describe('moreReceiveAddresses (needs the password)', () => {
+  beforeEach(async () => {
+    const { vault } = await createVault(TEST_MNEMONIC, PASSWORD, WEAK_KDF);
+    store.vault = JSON.stringify(vault);
+    store.session = null;
+  });
+
+  it('derives past the pool, merges, and saves them in the session', async () => {
+    const book = deriveAllAddresses(seed, { 'mainnet:dash': 9 }); // pool runs out at index 9
+    const from = 10;
+    const next = await moreReceiveAddresses(PASSWORD, 'mainnet', 'dash', from, 20, book);
+
+    expect(next[addressKey('mainnet', 'dash', 'w5', from)]).toBe(A('dash').deriveAddress(seed, from));
+    expect(next[addressKey('mainnet', 'dash', 'w5', from + 19)]).toBe(A('dash').deriveAddress(seed, from + 19));
+    expect(next[addressKey('mainnet', 'dash', 'w5', 0)]).toBe(book[addressKey('mainnet', 'dash', 'w5', 0)]);
+    // Nothing lost: every address from before is still there.
+    for (const [k, v] of Object.entries(book)) expect(next[k]).toBe(v);
+    // Session keeps them, so leaving the coin screen and coming back does not need the password again.
+    expect(store.session?.addresses[addressKey('mainnet', 'dash', 'w5', from + 19)]).toBe(A('dash').deriveAddress(seed, from + 19));
+    expect(store.session!.until).toBeGreaterThan(Date.now());
+  });
+
+  it('rejects a wrong password without deriving or saving anything', async () => {
+    const book = deriveAllAddresses(seed, {});
+    await expect(moreReceiveAddresses('wrong password!!', 'mainnet', 'dash', 10, 5, book)).rejects.toThrow(/Wrong password/);
+    expect(store.session).toBeNull();
+  });
+
+  it('rejects a chain with one address', async () => {
+    const book = deriveAllAddresses(seed, {});
+    await expect(moreReceiveAddresses(PASSWORD, 'mainnet', 'tron', 1, 5, book)).rejects.toThrow(/one permanent address/);
+  });
+});

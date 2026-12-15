@@ -3,10 +3,10 @@ import { coinsFor, nativeSymbol, net } from '../core/networks';
 import { fiatValue, priceOf } from '../core/prices';
 import type { Prefs } from '../core/prefs';
 import type { Coin, SourceAddress } from '../core/types';
-import { addressKey } from '../core/wallet';
+import { addressKey, ADDRESS_BATCH } from '../core/wallet';
 import { getAdapter } from '../chains';
 import type { AddressBook } from '../platform';
-import { AddressText, ExternalLink, Qr, Screen, copyWithAutoClear } from './components';
+import { AddressText, ErrorBox, ExternalLink, PasswordField, Qr, Screen, copyWithAutoClear } from './components';
 import { fmt } from './format';
 import { FiatSwitch, FiatText, UnitPrice, formatFiat, useFiatValue, usePrices } from './fiat';
 import { Activity } from './Activity';
@@ -35,6 +35,15 @@ export function addressFor(coin: Coin, prefs: Prefs, addresses: AddressBook): st
 /** Address currently shown for receiving. */
 export function receiveAddressFor(coin: Coin, prefs: Prefs, addresses: AddressBook): string {
   return addresses[addressKey(prefs.mode, coin.chain, prefs.tonVersion, receiveIndexOf(coin, prefs))];
+}
+
+/** Spare addresses already derived past the current one, so "New receive address" needs no password. */
+export function spareAddresses(coin: Coin, prefs: Prefs, addresses: AddressBook): number {
+  if (!isMulti(coin)) return 0;
+  const from = receiveIndexOf(coin, prefs);
+  let n = 0;
+  while (n < 200 && addresses[addressKey(prefs.mode, coin.chain, prefs.tonVersion, from + n + 1)]) n++;
+  return n;
 }
 
 /** Every address of ours that may hold this coin (0..current receive index). */
@@ -197,6 +206,8 @@ export function CoinView(props: {
   onBack: () => void;
   onSend: () => void;
   onNewAddress: () => void;
+  /** Derives more receive addresses with the password; resolves once they are in the address book. */
+  onMoreAddresses: (password: string) => Promise<void>;
 }) {
   const { coin, prefs } = props;
   const adapter = getAdapter(coin.chain, prefs.mode, prefs.tonVersion);
@@ -204,7 +215,26 @@ export function CoinView(props: {
   const address = receiveAddressFor(coin, prefs, props.addresses);
   const canNew = adapter.multiAddress && !!props.addresses[addressKey(prefs.mode, coin.chain, prefs.tonVersion, index + 1)];
   const [copied, setCopied] = useState(false);
+  const [askPw, setAskPw] = useState(false);
+  const [pw, setPw] = useState('');
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
   const network = net(prefs.mode, coin.chain).label;
+  const spare = adapter.multiAddress ? spareAddresses(coin, prefs, props.addresses) : 0;
+  const submitPw = async () => {
+    if (!pw || busy) return;
+    setBusy(true);
+    setErr(null);
+    try {
+      await props.onMoreAddresses(pw);
+      setPw('');
+      setAskPw(false);
+    } catch (e: any) {
+      setErr(String(e?.message ?? e));
+    } finally {
+      setBusy(false);
+    }
+  };
   return (
     <Screen title={coin.contract ? `USDT · ${network}` : coin.name} onBack={props.onBack}>
       <div className="balance-big">
@@ -231,6 +261,7 @@ export function CoinView(props: {
         <p className="small muted center">
           Address #{index}
           {index > 0 && ' · your earlier addresses still work'}
+          {spare > 0 ? ` · ${spare} spare` : ''}
         </p>
       )}
       <div className="addr-box">
@@ -249,10 +280,40 @@ export function CoinView(props: {
         </button>
         <ExternalLink href={adapter.explorerAddress(address)}>Explorer</ExternalLink>
       </div>
-      {adapter.multiAddress && (
-        <button className="secondary" disabled={!canNew} onClick={props.onNewAddress}>
-          {canNew ? 'New receive address' : 'Lock and unlock to make more addresses'}
+      {adapter.multiAddress && canNew && (
+        <button className="secondary" onClick={props.onNewAddress}>
+          New receive address
         </button>
+      )}
+      {adapter.multiAddress && !canNew && !askPw && (
+        <button className="secondary" onClick={() => setAskPw(true)}>
+          Change address now
+        </button>
+      )}
+      {adapter.multiAddress && askPw && (
+        <>
+          <p className="small muted center">
+            That was the last spare address. Enter your password once and the vault makes {ADDRESS_BATCH} more from your
+            recovery phrase - then tap "New receive address" as often as you like.
+          </p>
+          <PasswordField label="Password" value={pw} onChange={setPw} autoFocus onEnter={submitPw} />
+          <ErrorBox error={err} />
+          <div className="row">
+            <button
+              className="secondary"
+              onClick={() => {
+                setAskPw(false);
+                setPw('');
+                setErr(null);
+              }}
+            >
+              Cancel
+            </button>
+            <button className="primary" disabled={busy || !pw} onClick={submitPw}>
+              {busy ? 'Making addresses...' : `Make ${ADDRESS_BATCH} more`}
+            </button>
+          </div>
+        </>
       )}
       {!adapter.multiAddress && !coin.contract && (
         <p className="small muted center">{network} uses one permanent address per wallet.</p>

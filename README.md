@@ -66,8 +66,9 @@ they never change what is sent. Testnet coins show no value.
   **New receive address** on the coin screen. Old addresses keep working forever; the balance
   adds them all up; sends can spend from all of them; change returns to address #0.
   After restoring a phrase, the app checks a few addresses ahead on every refresh and moves up
-  automatically if they were used. Up to 10 unused addresses can be made ahead; lock and unlock
-  to make more.
+  automatically if they were used. 10 unused addresses are ready right after unlocking; when they
+  run out the button becomes **Change address now**, which asks for your password once and makes 20
+  more from your recovery phrase - so you never have to lock and unlock again.
 
 The same recovery phrase gives the same addresses on the phone and in Chrome, and in Trust Wallet
 (BTC, EVM chains, Tron, TON, Dash) and Kaspa wallets that use the standard paths.
