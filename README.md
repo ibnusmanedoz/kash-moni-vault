@@ -3,6 +3,13 @@
 A personal, non-custodial, multi-chain wallet for **Android (APK)** and **Chrome (extension)**.
 Send and receive only. No swaps, no dApp connections, no servers, no accounts.
 
+> **Public source notice (Dec 2026).** This repository is published so that reviewers and
+> employers can read the code. It is personal software, not an audited product: there is no
+> licence (all rights reserved), no warranty and no support. Never use the test phrase from
+> `test/fixtures.ts` for real funds — it is the public BIP-39 test vector. A copy of this app
+> from anywhere other than the releases on this repository is not mine; check the signing
+> certificate printed by the build before installing an APK.
+
 | Coin | Network | Address | Derivation path |
 | --- | --- | --- | --- |
 | BTC | Bitcoin (native SegWit, bc1q) | new address on request | m/84'/0'/0'/0/i |
